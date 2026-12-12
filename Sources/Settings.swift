@@ -2,48 +2,112 @@ import SwiftUI
 
 struct Settings: View {
     @ObservedObject var model: Controller
+    private let pages = [("中键语音", "mic"), ("提示音", "waveform"),
+                         ("侧键导航", "arrow.left.arrow.right"), ("通用与权限", "gearshape")]
 
     var body: some View {
-        VStack(spacing: 14) {
-            HStack {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
-                Text("MouseChord").font(.title2.bold())
-                Spacer()
-                Text(model.status).foregroundStyle(.secondary)
-            }
-            Picker("", selection: $model.page) {
-                Text("中键语音").tag(0)
-                Text("侧键导航").tag(1)
-                Text("通用与权限").tag(2)
-            }.pickerStyle(.segmented).labelsHidden()
-            Form {
-                switch model.page {
-                case 0: voice
-                case 1: navigation
-                default: general
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
+                    Text("MouseChord").font(.headline)
+                }.padding(.bottom, 18)
+                ForEach(pages.indices, id: \.self) { index in
+                    Button {
+                        model.page = index
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: pages[index].1).frame(width: 18)
+                            Text(pages[index].0)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12).frame(height: 34)
+                        .foregroundStyle(model.page == index ? Color.white : .primary)
+                        .background(model.page == index ? Color.indigo : .clear,
+                                    in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(model.page == index ? .isSelected : [])
                 }
-            }.formStyle(.grouped)
-            Divider()
-            HStack {
-                Text(model.message).font(.callout).lineLimit(2)
                 Spacer()
-                Button("保存并应用") { model.save() }.keyboardShortcut(.defaultAction)
+                HStack {
+                    Circle().fill(model.listening ? Color.green : .orange).frame(width: 7, height: 7)
+                    Text(model.status).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }.padding(.bottom, 6)
+                HStack {
+                    Button(model.paused ? "恢复接管" : "暂停接管") { model.toggle() }
+                    Spacer()
+                    Button { model.quit() } label: { Image(systemName: "power") }
+                        .help("退出 MouseChord").accessibilityLabel("退出 MouseChord")
+                }
+            }.padding(.horizontal, 14).padding(.vertical, 20).frame(width: 176)
+                .background(.thinMaterial)
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                Text(pages[model.page].0).font(.title2.bold()).padding(.leading, 22).padding(.top, 19)
+                Form {
+                    switch model.page {
+                    case 0: voice
+                    case 1: sounds
+                    case 2: navigation
+                    default: general
+                    }
+                }.formStyle(.grouped).scrollContentBackground(.hidden).id(model.page)
+                Divider()
+                HStack {
+                    Text(model.message.isEmpty && model.changed ? "有未保存的更改" : model.message)
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer()
+                    Button("还原") { model.revert() }.disabled(!model.changed)
+                    Button("保存并应用") { model.save() }.keyboardShortcut(.defaultAction)
+                        .disabled(!model.changed)
+                }.padding(.horizontal, 20).frame(height: 58)
             }
         }
         .toggleStyle(.switch)
-        .padding(20)
-        .frame(width: 580, height: 560)
-        .onChange(of: model.draft) { _ in
-            if model.message == "已保存" { model.message = "有未保存的更改" }
-        }
+        .tint(.indigo)
+        .frame(width: 730, height: 548)
+        .onChange(of: model.draft) { _ in if model.changed { model.message = "" } }
     }
 
     @ViewBuilder private var voice: some View {
         Section {
-            Toggle("接管滚轮中键", isOn: $model.draft.middle)
-            Text("切换前请先停用闪电说的中键绑定，避免重复触发。").foregroundStyle(.secondary)
+            Toggle(isOn: $model.draft.middle) {
+                Text("接管滚轮中键")
+                Text("请先停用其他工具的中键绑定，避免重复触发。")
+            }
+            Picker("触发方式", selection: $model.draft.mode) {
+                Text("双模式").tag(VoiceMode.both)
+                Text("单击切换").tag(VoiceMode.toggle)
+                Text("按住说话").tag(VoiceMode.hold)
+            }.pickerStyle(.segmented)
         }
-        Section("微信输入法 · 本机识别") {
+        Section {
+            if model.draft.mode != .hold {
+                TextField("单击开始，再点结束", text: $model.draft.click)
+                    .textFieldStyle(.roundedBorder).monospaced()
+            }
+            if model.draft.mode != .toggle {
+                TextField("按住说话，松开结束", text: $model.draft.hold)
+                    .textFieldStyle(.roundedBorder).monospaced()
+            }
+            if model.draft.mode == .both {
+                HStack {
+                    Text("长按阈值")
+                    Slider(value: Binding(get: { Double(model.draft.threshold) },
+                                          set: { model.draft.threshold = Int($0.rounded()) }),
+                           in: 100...1500, step: 25).accessibilityLabel("长按阈值")
+                    Text("\(model.draft.threshold) ms").monospacedDigit().frame(width: 66)
+                    Stepper("微调", value: $model.draft.threshold, in: 100...1500, step: 25).labelsHidden()
+                }
+            }
+        } header: { Text("语音快捷键") } footer: {
+            switch model.draft.mode {
+            case .both: Text("短按松手切换语音，按住达到阈值后进入按住说话。")
+            case .toggle: Text("松开时切换语音，按多久都不会进入按住说话。")
+            case .hold: Text("按下立即开始，松开结束，无需等待长按阈值。")
+            }
+        }
+        Section("微信输入法 · 只读识别") {
             HStack {
                 if let found = model.detected {
                     VStack(alignment: .leading) {
@@ -52,9 +116,8 @@ struct Settings: View {
                     }
                     Spacer()
                     Button("采用") {
-                        model.draft.click = found.click
-                        model.draft.hold = found.hold
-                        model.message = "已填入，请核对后保存。"
+                        if model.draft.mode != .hold { model.draft.click = found.click }
+                        if model.draft.mode != .toggle { model.draft.hold = found.hold }
                     }
                 } else {
                     Text("未识别，请手动填写。").foregroundStyle(.secondary)
@@ -63,23 +126,47 @@ struct Settings: View {
                 Button("刷新") { model.detect() }
             }
         }
-        Section {
-            TextField("单击 · 启动或结束语音", text: $model.draft.click)
-            TextField("长按 · 按住说话", text: $model.draft.hold)
-            Stepper("长按阈值　\(model.draft.threshold) 毫秒", value: $model.draft.threshold,
-                    in: 100...1500, step: 25)
+    }
+
+    @ViewBuilder private var sounds: some View {
+        Section("声音风格") {
+            ForEach(SoundStyle.allCases, id: \.self) { style in
+                Button {
+                    model.draft.style = style
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: style.details.icon).foregroundStyle(.indigo)
+                            .frame(width: 30, height: 30).background(.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                        Text(style.details.name).fontWeight(.medium)
+                        Text(style.details.hint).foregroundStyle(.secondary)
+                        Spacer()
+                        Image(systemName: model.draft.style == style ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(model.draft.style == style ? Color.indigo : .secondary)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(model.draft.style == style ? .isSelected : [])
+            }
         }
         Section {
             HStack {
-                Slider(value: $model.draft.soundLevel, in: 0...1, step: 0.05) {
-                    Text("中键提示音")
-                }
+                Label("提示音量", systemImage: model.draft.soundLevel == 0 ? "speaker.slash" : "speaker.wave.2")
+                Slider(value: $model.draft.soundLevel, in: 0...1, step: 0.05).accessibilityLabel("提示音音量")
                 Text(model.draft.soundLevel.formatted(.percent.precision(.fractionLength(0))))
                     .monospacedDigit().frame(width: 46)
-                Button("试听开始") { model.preview(.start) }.disabled(model.draft.soundLevel == 0)
-                Button("试听结束") { model.preview(.end) }.disabled(model.draft.soundLevel == 0)
             }
-            Text("音量调至 0 即静音。提示音表示已发送中键指令，无法确认输入法的录音状态。").foregroundStyle(.secondary)
+            cueRow("开始音", .start, $model.draft.playStart)
+            cueRow("结束音", .end, $model.draft.playEnd)
+        } footer: {
+            Text("试听不会启动录音。音量为零时静音。提示音仅代表中键指令，实际录音状态以输入法为准。")
+        }
+    }
+
+    private func cueRow(_ title: String, _ cue: Cue, _ enabled: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Button { model.preview(cue) } label: { Label("试听", systemImage: "play.fill") }
+                .disabled(model.draft.soundLevel == 0).accessibilityLabel("试听\(title)")
+            Toggle(title, isOn: enabled).labelsHidden()
         }
     }
 
@@ -91,12 +178,13 @@ struct Settings: View {
         }
         Section("前台应用优先 · 填写应用标识（Bundle ID）") {
             ForEach($model.draft.rules) { $rule in
-                VStack {
+                VStack(spacing: 8) {
                     HStack {
-                        TextField("应用标识", text: $rule.app).labelsHidden()
+                        TextField("应用标识", text: $rule.app, prompt: Text("例如 com.apple.Safari"))
+                            .labelsHidden().textFieldStyle(.roundedBorder)
                         Button(role: .destructive) {
                             model.draft.rules.removeAll { $0.id == rule.id }
-                        } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain)
+                        } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).help("删除此规则")
                     }
                     RuleEditor(rule: $rule)
                 }
@@ -106,6 +194,15 @@ struct Settings: View {
     }
 
     @ViewBuilder private var general: some View {
+        Section {
+            Toggle("隐藏菜单栏图标", isOn: $model.draft.menuHidden)
+            Toggle("隐藏 Dock 图标", isOn: $model.draft.hidden)
+            Toggle("登录时启动（立即生效）", isOn: Binding(get: { model.login }, set: model.setLogin))
+        } header: { Text("后台运行") } footer: {
+            if model.draft.menuHidden {
+                Text("隐藏后，在「应用程序」中重新打开 MouseChord，或用 Spotlight 搜索它，即可返回设置。")
+            }
+        }
         Section("系统权限") {
             LabeledContent("辅助功能", value: model.trusted ? "已授权" : "请允许 MouseChord 控制电脑")
             HStack {
@@ -116,17 +213,23 @@ struct Settings: View {
                 }
                 Button("重新检测") { model.restart() }
             }
-            Text("授权后重新检测，必要时退出再打开。无需麦克风权限。").foregroundStyle(.secondary)
-        }
-        Section {
-            Toggle("隐藏 Dock 图标", isOn: $model.draft.hidden)
-            Toggle("登录时启动（立即生效）", isOn: Binding(get: { model.login }, set: model.setLogin))
         }
         Section("配置文件 · 不含登录项和权限") {
             HStack {
                 Button("导入…") { model.transfer(importing: true) }
                 Button("导出…") { model.transfer(importing: false) }
             }
+        }
+    }
+}
+
+private extension SoundStyle {
+    var details: (name: String, hint: String, icon: String) {
+        switch self {
+        case .classic: return ("经典", "清晰的上扬与下降双音", "waveform")
+        case .wood: return ("木鱼", "短促、温暖的轻敲声", "circle.grid.cross")
+        case .chime: return ("风铃", "清亮双音，带一点余韵", "bell")
+        case .drop: return ("水滴", "圆润轻巧的滑音", "drop")
         }
     }
 }

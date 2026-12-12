@@ -142,8 +142,8 @@ final class Monitor {
         let keyAge = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
         emitter.run(outputs, button: button)
         for output in outputs {
-            if let cue = cues.next(output, now: now, keyAge: keyAge) {
-                player.play(cue, volume: level)
+            if let cue = cues.next(output, now: now, keyAge: keyAge), cue.enabled(in: router.config) {
+                player.play(cue, style: router.config.style, volume: level)
             }
         }
     }

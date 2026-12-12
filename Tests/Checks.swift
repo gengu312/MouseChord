@@ -6,6 +6,7 @@ enum Checks {
     static func main() throws {
         try checkWeType()
         try checkCues()
+        try checkModes()
         let defaults = Config()
         var idle = Router(defaults)
         for button in 0...5 {
@@ -118,7 +119,67 @@ enum Checks {
         print("Passed timing, cancellation, app routing, configuration and event checks")
     }
 
+    static func checkModes() throws {
+        let legacy = try JSONEncoder().encode(Config())
+        let fields = try JSONSerialization.jsonObject(with: legacy) as! [String: Any]
+        for name in ["voiceMode", "hideMenuBar", "soundStyle", "startSound", "endSound", "cueVolume"] {
+            precondition(fields[name] == nil)
+        }
+        var config = try JSONDecoder().decode(Config.self, from: legacy)
+        precondition(config.mode == .both && !config.menuHidden && config.hidden)
+        precondition(config.style == .classic && config.playStart && config.playEnd)
+        config.menuHidden = true
+        config.style = .chime
+        config.playStart = false
+        config.middle = true
+        config.mode = .toggle
+        config.hold = ""
+        try config.validate()
+        let restored = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(config))
+        precondition(restored == config && restored.menuHidden && restored.style == .chime)
+        precondition(!Cue.start.enabled(in: restored) && Cue.end.enabled(in: restored))
+        var toggle = Router(restored)
+        let click = try Chord(config.click)
+        precondition(toggle.press(2, at: 0, app: "").1.isEmpty)
+        precondition(toggle.tick(5_000_000_000).isEmpty)
+        precondition(toggle.lift(2, at: 5_000_000_001).1 == [.perform(.stroke(click))])
+        precondition(toggle.cancel().isEmpty)
+        config.mode = .both
+        precondition((try? config.validate()) == nil)
+        config.mode = .hold
+        config.click = ""
+        config.hold = "rcmd"
+        try config.validate()
+        let chord = try Chord(config.hold)
+        var hold = Router(config)
+        precondition(hold.press(2, at: 0, app: "").1 == [.start(chord)])
+        precondition(hold.press(2, at: 1, app: "").1.isEmpty)
+        precondition(hold.tick(900_000_000).isEmpty)
+        precondition(hold.lift(2, at: 900_000_001).1 == [.release])
+        precondition(hold.press(2, at: 910_000_000, app: "").1 == [.start(chord)])
+        precondition(hold.cancel() == [.release])
+        precondition(hold.lift(2, at: 910_000_001).1.isEmpty)
+        config.playEnd = false
+        config.playStart = true
+        precondition(Cue.start.enabled(in: config) && !Cue.end.enabled(in: config))
+        config.soundLevel = 0
+        precondition(!Cue.start.enabled(in: config))
+    }
+
     static func checkCues() throws {
+        var sounds = Set<Data>()
+        for style in SoundStyle.allCases {
+            for cue in Cue.allCases {
+                let data = cue.wave(style: style)
+                precondition(sounds.insert(data).inserted)
+                let audio = try AVAudioPlayer(data: data)
+                precondition((0.09...0.35).contains(audio.duration))
+                let samples = data.dropFirst(44).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+                precondition(samples.first == 0 && samples.last == 0)
+                let peak = samples.map { abs(Int($0)) }.max()!
+                precondition((5000..<32767).contains(peak))
+            }
+        }
         for cue in Cue.allCases {
             let audio = try AVAudioPlayer(data: cue.wave())
             precondition(audio.numberOfChannels == 1 && audio.format.sampleRate == 48_000)

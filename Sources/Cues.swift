@@ -1,14 +1,28 @@
 import AVFoundation
 
+enum SoundStyle: String, Codable, CaseIterable {
+    case classic, wood, chime, drop
+}
+
 enum Cue: CaseIterable {
     case start, end
 
-    func wave() -> Data {
+    func enabled(in config: Config) -> Bool {
+        config.soundLevel > 0 && (self == .start ? config.playStart : config.playEnd)
+    }
+
+    func wave(style: SoundStyle = .classic) -> Data {
         let rate = 48_000
         let notes: [(frequency: Double, delay: Int, length: Int, level: Double)]
-        switch self {
-        case .start: notes = [(740, 0, 105, 0.448), (988, 55, 125, 0.56)]
-        case .end: notes = [(740, 0, 70, 0.364), (587, 38, 82, 0.308)]
+        switch (style, self) {
+        case (.classic, .start): notes = [(740, 0, 105, 0.448), (988, 55, 125, 0.56)]
+        case (.classic, .end): notes = [(740, 0, 70, 0.364), (587, 38, 82, 0.308)]
+        case (.wood, .start): notes = [(554, 0, 115, 0.55), (1420, 0, 45, 0.21), (2350, 0, 19, 0.09)]
+        case (.wood, .end): notes = [(370, 0, 125, 0.54), (950, 0, 49, 0.2), (1570, 0, 21, 0.09)]
+        case (.chime, .start): notes = [(880, 0, 285, 0.3), (1764, 0, 125, 0.07), (1319, 70, 255, 0.26)]
+        case (.chime, .end): notes = [(784, 0, 220, 0.27), (1572, 0, 95, 0.06), (523, 60, 235, 0.32)]
+        case (.drop, .start): notes = [(470, 0, 150, 0.53)]
+        case (.drop, .end): notes = [(760, 0, 145, 0.43)]
         }
         let frames = notes.map { $0.delay + $0.length }.max()! * rate / 1000
         var samples = [Double](repeating: 0, count: frames)
@@ -18,9 +32,10 @@ enum Cue: CaseIterable {
             for frame in 0..<count {
                 let time = Double(frame) / Double(rate)
                 let progress = Double(frame) / Double(count - 1)
-                let attack = 0.5 - 0.5 * cos(.pi * min(time / 0.005, 1))
+                let attack = 0.5 - 0.5 * cos(.pi * min(time / (style == .wood ? 0.001 : 0.005), 1))
                 let fade = 0.5 + 0.5 * cos(.pi * progress)
-                let phase = 2 * .pi * note.frequency * time
+                let sweep = style == .drop ? (self == .start ? 1850.0 : -1450.0) : 0
+                let phase = 2 * .pi * (note.frequency + sweep * time) * time
                 samples[offset + frame] += note.level * attack * fade * sin(phase)
             }
         }
@@ -49,11 +64,16 @@ enum Cue: CaseIterable {
 final class CuePlayer {
     private let queue = DispatchQueue(label: "MouseChord.cues", qos: .userInitiated)
     private var players: [Cue: AVAudioPlayer] = [:]
+    private var currentStyle: SoundStyle?
 
-    func play(_ cue: Cue, volume: Double) {
+    func play(_ cue: Cue, style: SoundStyle, volume: Double) {
         guard volume > 0 else { return }
         queue.async { [self] in
-            if players[cue] == nil { players[cue] = try? AVAudioPlayer(data: cue.wave()) }
+            if currentStyle != style {
+                players.removeAll()
+                currentStyle = style
+            }
+            if players[cue] == nil { players[cue] = try? AVAudioPlayer(data: cue.wave(style: style)) }
             guard let player = players[cue] else { return }
             player.currentTime = 0
             player.volume = Float(volume)

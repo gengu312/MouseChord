@@ -9,7 +9,7 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
     private let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("MouseChord/config.json")
     private var saved = Config()
-    private var paused = false
+    @Published private(set) var paused = false
     private var asleep = false
     private var permissionCheck: Timer?
     @Published var draft = Config()
@@ -25,7 +25,7 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func preview(_ cue: Cue) {
-        monitor.player.play(cue, volume: draft.soundLevel)
+        monitor.player.play(cue, style: draft.style, volume: draft.soundLevel)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -73,6 +73,7 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
         }
         login = SMAppService.mainApp.status == .enabled
         NSApp.setActivationPolicy(saved.hidden ? .accessory : .regular)
+        item.isVisible = !saved.menuHidden
         if !paused && !asleep && trusted { monitor.start(saved) }
         refreshStatus()
     }
@@ -109,8 +110,16 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
     }
 
-    @objc private func toggle() { paused.toggle(); restart() }
-    @objc private func quit() { NSApp.terminate(nil) }
+    @objc func toggle() { paused.toggle(); restart() }
+    @objc func quit() { NSApp.terminate(nil) }
+
+    var changed: Bool { draft != saved }
+    var listening: Bool { monitor.active }
+
+    func revert() {
+        draft = saved
+        message = ""
+    }
 
     @objc private func settings() {
         detect()

@@ -77,18 +77,47 @@ struct Rule: Codable, Equatable, Identifiable {
     }
 }
 
+enum VoiceMode: String, Codable, CaseIterable {
+    case both, toggle, hold
+}
+
 struct Config: Codable, Equatable {
     var version = 1
     var middle = false
     var sides = false
     var hidden = true
+    private var hideMenuBar: Bool?
+    private var voiceMode: VoiceMode?
+    private var soundStyle: SoundStyle?
+    private var startSound: Bool?
+    private var endSound: Bool?
     var threshold = 250
     var click = "fn+space"
     var hold = "rcmd"
     var cueVolume: Double?
+    var menuHidden: Bool {
+        get { hideMenuBar ?? false }
+        set { hideMenuBar = newValue ? true : nil }
+    }
+    var mode: VoiceMode {
+        get { voiceMode ?? .both }
+        set { voiceMode = newValue == .both ? nil : newValue }
+    }
+    var style: SoundStyle {
+        get { soundStyle ?? .classic }
+        set { soundStyle = newValue == .classic ? nil : newValue }
+    }
+    var playStart: Bool {
+        get { startSound ?? true }
+        set { startSound = newValue ? nil : false }
+    }
+    var playEnd: Bool {
+        get { endSound ?? true }
+        set { endSound = newValue ? nil : false }
+    }
     var soundLevel: Double {
         get { cueVolume ?? 0.8 }
-        set { cueVolume = newValue }
+        set { cueVolume = newValue == 0.8 ? nil : newValue }
     }
     var global = Rule(mode: .automatic)
     var rules = ["com.microsoft.edgemac", "com.google.android.studio", "notion.id",
@@ -102,7 +131,11 @@ struct Config: Codable, Equatable {
         guard version == 1, (100...1500).contains(threshold), rules.count <= 500 else {
             throw Problem("请检查配置版本、长按时间（100–1500 毫秒）和规则数量。")
         }
-        guard try Chord(click) != Chord(hold) else { throw Problem("请分别设置两个不同的快捷键。") }
+        if mode == .both {
+            guard try Chord(click) != Chord(hold) else { throw Problem("请分别设置两个不同的快捷键。") }
+        } else {
+            _ = try Chord(mode == .hold ? hold : click)
+        }
         var seen = Set<String>()
         for rule in rules {
             guard !rule.app.isEmpty, !rule.app.contains(where: \.isWhitespace),
@@ -145,7 +178,14 @@ struct Router {
         if captured.contains(button) { return (true, []) }
         if button == 2 && config.middle {
             captured.insert(button)
-            deadline = time + UInt64(config.threshold) * 1_000_000
+            switch config.mode {
+            case .both: deadline = time + UInt64(config.threshold) * 1_000_000
+            case .toggle: break
+            case .hold:
+                guard let chord = try? Chord(config.hold) else { return (true, []) }
+                holding = true
+                return (true, [.start(chord)])
+            }
             return (true, [])
         }
         guard config.sides, button == 3 || button == 4 else { return (false, []) }
@@ -171,6 +211,7 @@ struct Router {
             holding = false
             return (true, pending + [.release])
         }
+        guard config.mode != .hold else { return (true, []) }
         return (true, (try? Chord(config.click)).map { [.perform(.stroke($0))] } ?? [])
     }
 
