@@ -145,7 +145,6 @@ final class Monitor {
         }
         let now = ProcessInfo.processInfo.systemUptime
         let keyAge = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
-        emitter.run(outputs, button: button)
         for output in outputs {
             if let cue = cues.next(output, now: now, keyAge: keyAge), cue.enabled(in: router.config) {
                 let style = router.config.style
@@ -154,6 +153,7 @@ final class Monitor {
                 }
             }
         }
+        emitter.run(outputs, button: button)
     }
 
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {

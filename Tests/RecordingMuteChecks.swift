@@ -7,13 +7,19 @@ private final class TestAudio: RecordingAudio {
     var writable = true
     var delayed = false
     var writes: [String] = []
-    var inputProcess: AudioObjectID? = 10
+    private var processID: AudioObjectID? = 10
+    private(set) var processLookups = 0
+    var inputProcess: AudioObjectID? {
+        get { processLookups += 1; return processID }
+        set { processID = newValue }
+    }
     var outputID: AudioObjectID? = 20
     var input = RecordingInput.idle
     var listeners: [UInt32: () -> Void] = [:]
 
     func inputState(_ process: AudioObjectID?) -> RecordingInput {
-        process == nil ? .unavailable : input
+        guard let process, process == processID else { return .unavailable }
+        return input
     }
 
     func observe(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector,
@@ -144,6 +150,40 @@ extension Checks {
         update(325, .idle)
         precondition(session.status == .idle && !session.needsRestore)
         checkMuteLifecycle()
+        for process: AudioObjectID? in [10, nil] {
+            checkMissedInputNotifications(process: process)
+        }
+    }
+
+    private static func checkMissedInputNotifications(process: AudioObjectID?) {
+        let audio = TestAudio()
+        audio.inputProcess = process
+        let restored = DispatchSemaphore(value: 0)
+        var started = false
+        let mute = RecordingMute(audio: audio) { status in
+            switch status {
+            case .idle, .unavailable:
+                if started {
+                    precondition(status == .idle)
+                    restored.signal()
+                } else {
+                    started = true
+                    audio.inputProcess = 10
+                    audio.input = .active
+                }
+            case .muted:
+                audio.inputProcess = 11
+                audio.input = .idle
+            default: break
+            }
+        }
+        mute.configure(true)
+        let result = restored.wait(timeout: .now() + 0.9)
+        mute.stop()
+        precondition(result == .success, "Missed audio notifications delayed mute or restore")
+        precondition(audio.writes == ["speaker true", "speaker false"])
+        precondition(audio.processLookups == (process == nil ? 3 : 2))
+        precondition(audio.listeners.isEmpty)
     }
 
     private static func checkMuteLifecycle() {

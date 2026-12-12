@@ -173,7 +173,11 @@ struct Settings: View {
                 cueRow("结束音", .end, $model.draft.playEnd)
             }
         } footer: {
-            Text("试听不会录音。提示音仅代表中键指令，录音状态以输入法为准。")
+            if model.draft.autoMute && Cue.start.enabled(in: model.draft) {
+                Text("试听不会录音。关闭开始音可让中键更快静音，结束音不受影响。")
+            } else {
+                Text("试听不会录音。提示音仅代表中键指令，录音状态以输入法为准。")
+            }
         }
     }
 

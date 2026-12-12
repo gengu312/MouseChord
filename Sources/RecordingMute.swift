@@ -182,15 +182,28 @@ final class RecordingMute {
         }
     }
 
+    private func readInput() -> RecordingInput {
+        let selector = kAudioProcessPropertyIsRunningInput
+        guard enabled else {
+            listen(nil, selector)
+            return .idle
+        }
+        if let process = listeners[selector]?.id {
+            let state = audio.inputState(process)
+            if state != .unavailable { return state }
+        }
+        let process = audio.inputProcess
+        listen(process, selector)
+        return audio.inputState(process)
+    }
+
     private func refresh() {
         nextCheck?.cancel()
         nextCheck = nil
         let system = enabled ? AudioObjectID(kAudioObjectSystemObject) : nil
         listen(system, kAudioHardwarePropertyProcessObjectList)
         listen(system, kAudioHardwarePropertyDefaultOutputDevice)
-        let process = enabled ? audio.inputProcess : nil
-        listen(process, kAudioProcessPropertyIsRunningInput)
-        let input = enabled ? audio.inputState(process) : .idle
+        let input = readInput()
         listen(input == .active ? audio.outputID : nil, kAudioDevicePropertyMute)
         let previous = session.status
         session.update(input: input, enabled: enabled, now: now, output: audio)
@@ -203,10 +216,14 @@ final class RecordingMute {
         let work = DispatchWorkItem { [weak self] in self?.refresh() }
         nextCheck = work
         let interval: TimeInterval
-        if session.status == .starting || session.status == .restoring { interval = 0.04 }
-        else if input == .active || session.needsRestore { interval = 0.2 }
-        else if process != nil && listeners[kAudioProcessPropertyIsRunningInput] == nil { interval = 0.1 }
-        else { interval = 2 }
+        if session.status == .starting || session.status == .restoring {
+            let remaining = session.allowStartSoundUntil - now
+            interval = remaining > 0 ? min(remaining, 0.04) : 0.04
+        } else if input == .unavailable {
+            interval = 0.2
+        } else {
+            interval = 0.08
+        }
         queue.asyncAfter(deadline: .now() + interval, execute: work)
     }
 }
