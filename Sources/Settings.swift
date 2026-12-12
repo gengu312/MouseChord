@@ -6,7 +6,7 @@ struct Settings: View {
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Image(systemName: "computermouse.fill").font(.title).foregroundStyle(Color.accentColor)
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
                 Text("MouseChord").font(.title2.bold())
                 Spacer()
                 Text(model.status).foregroundStyle(.secondary)
@@ -43,15 +43,43 @@ struct Settings: View {
             Toggle("接管滚轮中键", isOn: $model.draft.middle)
             Text("切换前请先停用闪电说的中键绑定，避免重复触发。").foregroundStyle(.secondary)
         }
-        Section("与输入法的全局快捷键保持一致") {
+        Section("微信输入法 · 本机识别") {
+            HStack {
+                if let found = model.detected {
+                    VStack(alignment: .leading) {
+                        Text("单击 \(found.click)　长按 \(found.hold)")
+                        if !found.enabled { Text("请核对两项语音开关和全局生效设置。").foregroundStyle(.orange) }
+                    }
+                    Spacer()
+                    Button("采用") {
+                        model.draft.click = found.click
+                        model.draft.hold = found.hold
+                        model.message = "已填入，请核对后保存。"
+                    }
+                } else {
+                    Text("未识别，请手动填写。").foregroundStyle(.secondary)
+                    Spacer()
+                }
+                Button("刷新") { model.detect() }
+            }
+        }
+        Section {
             TextField("单击 · 启动或结束语音", text: $model.draft.click)
             TextField("长按 · 按住说话", text: $model.draft.hold)
             Stepper("长按阈值　\(model.draft.threshold) 毫秒", value: $model.draft.threshold,
                     in: 100...1500, step: 25)
         }
         Section {
-            Text("rcmd 代表右 ⌘。也可试用 cmd+option+shift+v 等组合。先用键盘验证，再在空白文稿里测试鼠标。输入法可能忽略模拟按键。")
-            Text("单击每次发送同一快捷键。长按松手即释放，不发送回车。").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: $model.draft.soundLevel, in: 0...1, step: 0.05) {
+                    Text("中键提示音")
+                }
+                Text(model.draft.soundLevel.formatted(.percent.precision(.fractionLength(0))))
+                    .monospacedDigit().frame(width: 46)
+                Button("试听开始") { model.preview(.start) }.disabled(model.draft.soundLevel == 0)
+                Button("试听结束") { model.preview(.end) }.disabled(model.draft.soundLevel == 0)
+            }
+            Text("音量调至 0 即静音。提示音表示已发送中键指令，无法确认输入法的录音状态。").foregroundStyle(.secondary)
         }
     }
 

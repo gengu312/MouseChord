@@ -85,6 +85,11 @@ struct Config: Codable, Equatable {
     var threshold = 250
     var click = "fn+space"
     var hold = "rcmd"
+    var cueVolume: Double?
+    var soundLevel: Double {
+        get { cueVolume ?? 0.8 }
+        set { cueVolume = newValue }
+    }
     var global = Rule(mode: .automatic)
     var rules = ["com.microsoft.edgemac", "com.google.android.studio", "notion.id",
                  "com.tinyspeck.slackmacgap"].map { Rule(app: $0) }
@@ -93,6 +98,7 @@ struct Config: Codable, Equatable {
            "com.microsoft.rdc.macos"].map { Rule(app: $0, mode: .pass) }
 
     func validate() throws {
+        guard (0...1).contains(soundLevel) else { throw Problem("提示音音量超出范围。") }
         guard version == 1, (100...1500).contains(threshold), rules.count <= 500 else {
             throw Problem("请检查配置版本、长按时间（100–1500 毫秒）和规则数量。")
         }

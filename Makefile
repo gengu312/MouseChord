@@ -2,14 +2,24 @@ APP = build/MouseChord.app
 FLAGS = -swift-version 5 -O -target $(shell uname -m)-apple-macos13.0
 
 .PHONY: build test
-build:
-	mkdir -p $(APP)/Contents/MacOS
+build: build/MouseChord.icns
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	cp build/MouseChord.icns $(APP)/Contents/Resources/
 	cp Info.plist $(APP)/Contents/
 	swiftc $(FLAGS) Sources/*.swift -o $(APP)/Contents/MacOS/MouseChord
 	codesign --force --sign - $(APP)
 	codesign --verify --strict $(APP)
 
+build/MouseChord.icns: Assets/MouseChord.png
+	mkdir -p build/MouseChord.iconset
+	set -e; for size in 16 32 128 256 512; do \
+		base=build/MouseChord.iconset/icon_$${size}x$${size}; \
+		sips -Z $$size $< --out $$base.png >/dev/null; \
+		sips -Z $$((size * 2)) $< --out $$base@2x.png >/dev/null; \
+	done
+	iconutil -c icns build/MouseChord.iconset -o $@
+
 test:
 	mkdir -p build
-	swiftc $(FLAGS) Sources/Core.swift Sources/Events.swift Tests/*.swift -o build/check
+	swiftc $(FLAGS) Sources/Core.swift Sources/Events.swift Sources/WeType.swift Sources/Cues.swift Tests/*.swift -o build/check
 	build/check

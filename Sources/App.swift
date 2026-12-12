@@ -2,7 +2,7 @@ import SwiftUI
 import ServiceManagement
 import UniformTypeIdentifiers
 
-final class Controller: NSObject, NSApplicationDelegate, ObservableObject, NSMenuDelegate {
+final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
     private let monitor = Monitor()
     private var item: NSStatusItem!
     private var window: NSWindow?
@@ -11,12 +11,22 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject, NSMen
     private var saved = Config()
     private var paused = false
     private var asleep = false
+    private var permissionCheck: Timer?
     @Published var draft = Config()
     @Published var message = ""
     @Published var status = ""
     @Published var trusted = false
     @Published var login = false
     @Published var page = 0
+    @Published var detected: WeTypeShortcuts?
+
+    func detect() {
+        detected = try? WeTypeShortcuts.local()
+    }
+
+    func preview(_ cue: Cue) {
+        monitor.player.play(cue, volume: draft.soundLevel)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if FileManager.default.fileExists(atPath: file.path) {
@@ -25,9 +35,9 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject, NSMen
         }
         draft = saved
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let menu = NSMenu()
-        menu.delegate = self
-        item.menu = menu
+        item.button?.target = self
+        item.button?.action = #selector(statusClick)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             center.addObserver(self, selector: #selector(sleepNow), name: name, object: nil)
@@ -36,6 +46,15 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject, NSMen
             center.addObserver(self, selector: #selector(wake), name: name, object: nil)
         }
         restart()
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = event?.eventID == kAEOpenApplication &&
+            event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        if !atLogin && !CommandLine.arguments.contains("--background") { settings() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        settings()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) { monitor.stop() }
@@ -43,8 +62,15 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject, NSMen
     @objc private func wake() { asleep = false; restart() }
 
     @objc func restart() {
+        permissionCheck?.invalidate()
+        permissionCheck = nil
         monitor.stop()
         trusted = AXIsProcessTrusted() && CGPreflightPostEventAccess()
+        if !trusted && !paused && !asleep && (saved.middle || saved.sides) {
+            permissionCheck = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+                if AXIsProcessTrusted() && CGPreflightPostEventAccess() { self?.restart() }
+            }
+        }
         login = SMAppService.mainApp.status == .enabled
         NSApp.setActivationPolicy(saved.hidden ? .accessory : .regular)
         if !paused && !asleep && trusted { monitor.start(saved) }
@@ -60,12 +86,18 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject, NSMen
             .compactMap { $0 }.joined(separator: " · ") + " 已启用" }
         item.button?.image = NSImage(systemSymbolName: paused ? "pause.circle" : "computermouse",
                                      accessibilityDescription: "MouseChord")
-        item.button?.toolTip = "MouseChord · \(status)"
+        item.button?.toolTip = "MouseChord · \(status) · 单击设置，右键菜单"
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
+    @objc private func statusClick() {
+        guard let button = item.button else { return }
+        guard NSApp.currentEvent?.type == .rightMouseUp ||
+                NSApp.currentEvent?.modifierFlags.contains(.control) == true else {
+            settings()
+            return
+        }
         refreshStatus()
-        menu.removeAllItems()
+        let menu = NSMenu()
         menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         for (title, action, key) in [("设置…", #selector(settings), ","),
@@ -74,12 +106,15 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject, NSMen
                                     ("退出 MouseChord", #selector(quit), "q")] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
         }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
     }
 
     @objc private func toggle() { paused.toggle(); restart() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     @objc private func settings() {
+        detect()
+        refreshStatus()
         if window == nil {
             let panel = NSWindow(contentViewController: NSHostingController(rootView: Settings(model: self)))
             panel.title = "MouseChord"
@@ -89,6 +124,7 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject, NSMen
             window = panel
         }
         NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
     }
 

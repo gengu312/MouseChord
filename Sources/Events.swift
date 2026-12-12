@@ -1,11 +1,12 @@
 import AppKit
 
 final class Emitter {
-    private let send: (CGEvent) -> Void
+    private let send: (CGEvent, CGEventTapLocation) -> Void
     private var releases: [CGEvent] = []
+    private var releaseLocation = CGEventTapLocation.cgSessionEventTap
     private let source = CGEventSource(stateID: .privateState)
 
-    init(send: @escaping (CGEvent) -> Void = { $0.post(tap: .cgSessionEventTap) }) {
+    init(send: @escaping (CGEvent, CGEventTapLocation) -> Void = { $0.post(tap: $1) }) {
         self.send = send
     }
 
@@ -20,7 +21,7 @@ final class Emitter {
         }
     }
 
-    private func begin(_ chord: Chord) {
+    private func begin(_ chord: Chord, at location: CGEventTapLocation) {
         guard releases.isEmpty else { return }
         var downs: [CGEvent] = []
         var ups: [CGEvent] = []
@@ -40,27 +41,29 @@ final class Emitter {
             ups.append(up)
         }
         releases = ups.reversed()
-        downs.forEach(send)
+        releaseLocation = location
+        downs.forEach { send($0, location) }
     }
 
     func release() {
         for event in releases {
             event.timestamp = DispatchTime.now().uptimeNanoseconds
-            send(event)
+            send(event, releaseLocation)
         }
         releases.removeAll()
     }
 
-    func run(_ outputs: [Router.Output]) {
+    func run(_ outputs: [Router.Output], button: Int) {
+        let location: CGEventTapLocation = button == 2 ? .cghidEventTap : .cgSessionEventTap
         for output in outputs {
             switch output {
-            case .start(let chord): begin(chord)
+            case .start(let chord): begin(chord, at: location)
             case .release: release()
             case .perform(let action):
                 guard releases.isEmpty else { continue }
                 switch action {
                 case .stroke(let chord):
-                    begin(chord)
+                    begin(chord, at: location)
                     release()
                 case .swipe(let forward):
                     guard let type = CGEventType(rawValue: UInt32(NSEvent.EventType.gesture.rawValue)),
@@ -75,8 +78,8 @@ final class Emitter {
                     start.setIntegerValueField(direction, value: forward ? 8 : 4)
                     start.setIntegerValueField(phase, value: 1)
                     end.setIntegerValueField(phase, value: 4)
-                    send(start)
-                    send(end)
+                    send(start, location)
+                    send(end, location)
                 }
             }
         }
@@ -88,6 +91,8 @@ final class Monitor {
     private var source: CFRunLoopSource?
     private var router = Router(Config())
     private let emitter = Emitter()
+    let player = CuePlayer()
+    private var cues = CueState()
     private var watchdog: Timer?
     private var watch = ButtonWatch()
     var active: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
@@ -112,6 +117,7 @@ final class Monitor {
 
     func stop() {
         reset()
+        cues = CueState()
         if let tap { CFMachPortInvalidate(tap) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         tap = nil
@@ -122,8 +128,24 @@ final class Monitor {
         watchdog?.invalidate()
         watchdog = nil
         watch = ButtonWatch()
-        emitter.run(router.cancel())
+        emitter.run(router.cancel(), button: 2)
         emitter.release()
+    }
+
+    private func dispatch(_ outputs: [Router.Output], button: Int) {
+        let level = router.config.soundLevel
+        guard button == 2, level > 0, !outputs.isEmpty else {
+            emitter.run(outputs, button: button)
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let keyAge = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+        emitter.run(outputs, button: button)
+        for output in outputs {
+            if let cue = cues.next(output, now: now, keyAge: keyAge) {
+                player.play(cue, volume: level)
+            }
+        }
     }
 
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
@@ -147,7 +169,7 @@ final class Monitor {
             result = router.lift(button, at: event.timestamp)
         }
         watch.clear(button)
-        emitter.run(result.1)
+        dispatch(result.1, button: button)
         return result.0
     }
 
@@ -162,7 +184,7 @@ final class Monitor {
                 watch.clear(button)
                 if button == 2 { reset(); return }
                 _ = router.lift(button, at: now)
-            } else if button == 2 && down { emitter.run(router.tick(now)) }
+            } else if button == 2 && down { dispatch(router.tick(now), button: button) }
         }
     }
 }

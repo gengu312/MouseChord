@@ -1,8 +1,11 @@
 import AppKit
+import AVFoundation
 
 @main
 enum Checks {
     static func main() throws {
+        try checkWeType()
+        try checkCues()
         let defaults = Config()
         var idle = Router(defaults)
         for button in 0...5 {
@@ -86,20 +89,99 @@ enum Checks {
         }
 
         var events: [CGEvent] = []
-        let emitter = Emitter { events.append($0) }
-        emitter.run([.perform(.stroke(click)), .start(hold)])
+        var locations: [CGEventTapLocation] = []
+        let emitter = Emitter { event, location in
+            events.append(event)
+            locations.append(location)
+        }
+        _ = router.press(2, at: 0, app: "")
+        emitter.run(router.lift(2, at: 100_000_000).1, button: 2)
+        _ = router.press(2, at: 0, app: "")
+        emitter.run(router.tick(300_000_000), button: 2)
         precondition(events.map { $0.type } == [.flagsChanged, .keyDown, .keyUp, .flagsChanged, .flagsChanged])
         precondition(events[1].flags.contains(.maskSecondaryFn))
         precondition(events[4].flags.contains(.maskCommand))
         precondition(events[4].flags.rawValue & 0x10 != 0)
+        emitter.run(router.cancel(), button: 2)
         emitter.release()
-        emitter.release()
+        precondition(locations == Array(repeating: .cghidEventTap, count: 6))
         precondition(events.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [63,49,49,63,54,54])
         precondition(events.last?.flags == [])
         events.removeAll()
-        emitter.run([.perform(.swipe(false)), .perform(.swipe(true))])
+        locations.removeAll()
+        emitter.run([.perform(.swipe(false)), .perform(.swipe(true))], button: 3)
+        precondition(locations == Array(repeating: .cgSessionEventTap, count: 4))
         precondition(events.map { $0.getIntegerValueField(CGEventField(rawValue: 132)!) } == [1,4,1,4])
         precondition(events.map { $0.getIntegerValueField(CGEventField(rawValue: 115)!) } == [4,0,8,0])
+        emitter.run([.perform(.stroke(try Chord("cmd+[")))], button: 3)
+        precondition(locations == Array(repeating: .cgSessionEventTap, count: 8))
         print("Passed timing, cancellation, app routing, configuration and event checks")
+    }
+
+    static func checkCues() throws {
+        for cue in Cue.allCases {
+            let audio = try AVAudioPlayer(data: cue.wave())
+            precondition(audio.numberOfChannels == 1 && audio.format.sampleRate == 48_000)
+            precondition(abs(audio.duration - (cue == .start ? 0.18 : 0.12)) < 0.0001)
+        }
+        var config = Config()
+        config.middle = true
+        precondition(config.soundLevel == 0.8)
+        var state = CueState()
+        var router = Router(config)
+        let click = Router.Output.perform(.stroke(try Chord(config.click)))
+        precondition(state.next(click, now: 1, keyAge: 10) == .start)
+        precondition(state.next(click, now: 3, keyAge: 1.99) == .end)
+        precondition(state.next(click, now: 5, keyAge: 2) == .start)
+        precondition(state.next(click, now: 7, keyAge: 1) == .start)
+        _ = router.press(2, at: 0, app: "")
+        precondition(router.tick(249_000_000).isEmpty)
+        let start = router.tick(250_000_000)
+        precondition(start.map { state.next($0, now: 8, keyAge: 2) } == [.start])
+        precondition(router.tick(500_000_000).isEmpty)
+        let end = router.lift(2, at: 600_000_000).1
+        precondition(end.map { state.next($0, now: 9, keyAge: 3) } == [.end])
+        config.soundLevel = 0
+        let saved = try JSONEncoder().encode(config)
+        let restored = try JSONDecoder().decode(Config.self, from: saved)
+        precondition(restored.soundLevel == 0)
+        config.soundLevel = 1.1
+        precondition((try? config.validate()) == nil)
+    }
+
+    static func checkWeType() throws {
+        var body = Data([255, 255, 255, 7])
+        func append(_ key: String, _ value: [UInt8]) {
+            body.append(UInt8(key.utf8.count))
+            body.append(contentsOf: key.utf8)
+            body.append(UInt8(value.count))
+            body.append(contentsOf: value)
+        }
+        func file() -> Data {
+            let size = UInt32(body.count).littleEndian
+            return withUnsafeBytes(of: size) { Data($0) } + body
+        }
+        append("voiceToggleShortcut_keyCodes", [7] + Array("[63,49]".utf8))
+        append("voiceToggleShortcut_tapCount", [1])
+        append("voicePTTShortcut_keyCodes", [4] + Array("[63]".utf8))
+        append("voicePTTShortcut_tapCount", [1])
+        append("voicePTTShortcut_keyCodes", [4] + Array("[54]".utf8))
+        for key in ["voiceToggleHotKey", "voicePTTHotKey", "voiceRecorderShortcut_enabled"] {
+            append(key, [1])
+        }
+        let valid = file()
+        let found = try WeTypeShortcuts.decode(valid + Data([128, 0]))
+        precondition(found.click == "fn+space" && found.hold == "rcmd" && found.enabled)
+        for length in 0..<valid.count {
+            precondition((try? WeTypeShortcuts.decode(valid.prefix(length))) == nil)
+        }
+        append("voicePTTShortcut_keyCodes", [12] + Array("[59,58,56,9]".utf8))
+        let combo = try WeTypeShortcuts.decode(file())
+        precondition(combo.hold == "ctrl+option+shift+v")
+        append("voicePTTShortcut_tapCount", [2])
+        precondition((try? WeTypeShortcuts.decode(file())) == nil)
+        append("voicePTTShortcut_tapCount", [1])
+        append("voicePTTShortcut_keyCodes", [])
+        precondition((try? WeTypeShortcuts.decode(file())) == nil)
     }
 }
