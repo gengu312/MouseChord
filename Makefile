@@ -1,5 +1,6 @@
 APP = build/MouseChord.app
 FLAGS = -swift-version 5 -O -target $(shell uname -m)-apple-macos13.0
+CODE_SIGN_IDENTITY ?= -
 
 .PHONY: build test
 build: build/MouseChord.icns
@@ -7,7 +8,7 @@ build: build/MouseChord.icns
 	cp build/MouseChord.icns $(APP)/Contents/Resources/
 	cp Info.plist $(APP)/Contents/
 	swiftc $(FLAGS) Sources/*.swift -o $(APP)/Contents/MacOS/MouseChord
-	codesign --force --sign - $(APP)
+	codesign --force --sign "$(CODE_SIGN_IDENTITY)" $(APP)
 	codesign --verify --strict $(APP)
 
 build/MouseChord.icns: Assets/MouseChord.png

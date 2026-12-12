@@ -43,7 +43,17 @@ struct Settings: View {
                 .background(.thinMaterial)
             Divider()
             VStack(alignment: .leading, spacing: 0) {
-                Text(pages[model.page].0).font(.title2.bold()).padding(.leading, 22).padding(.top, 19)
+                HStack {
+                    Text(pages[model.page].0).font(.title2.bold())
+                    Spacer()
+                    if model.needsAccess && model.page != 3 {
+                        Button(action: model.openAccessibility) {
+                            Label("去授权辅助功能", systemImage: "hand.raised")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .help("打开 MouseChord 开关。若已打开，请先关闭再打开。")
+                    }
+                }.padding(.horizontal, 22).padding(.top, 19)
                 Form {
                     switch model.page {
                     case 0: voice
@@ -224,15 +234,15 @@ struct Settings: View {
                 Text("隐藏后，在「应用程序」中重新打开 MouseChord，或用 Spotlight 搜索它，即可返回设置。")
             }
         }
-        Section("系统权限") {
-            LabeledContent("辅助功能", value: model.trusted ? "已授权" : "请允许 MouseChord 控制电脑")
+        Section {
+            LabeledContent("辅助功能", value: model.trusted ? "已授权" : "鼠标接管需要授权")
             HStack {
-                Button("打开辅助功能设置") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
+                Button("打开辅助功能设置", action: model.openAccessibility)
                 Button("重新检测") { model.restart() }
+            }
+        } header: { Text("系统权限") } footer: {
+            if !model.trusted {
+                Text("在列表中打开 MouseChord。若已打开，请先关闭再打开。授权后自动恢复已启用的接管，无需重启。")
             }
         }
         Section("配置文件 · 不含登录项和权限") {
