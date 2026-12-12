@@ -7,6 +7,7 @@ enum Checks {
         try checkWeType()
         try checkCues()
         try checkModes()
+        try checkRecordingMute()
         let defaults = Config()
         var idle = Router(defaults)
         for button in 0...5 {
@@ -116,7 +117,7 @@ enum Checks {
         precondition(events.map { $0.getIntegerValueField(CGEventField(rawValue: 115)!) } == [4,0,8,0])
         emitter.run([.perform(.stroke(try Chord("cmd+[")))], button: 3)
         precondition(locations == Array(repeating: .cgSessionEventTap, count: 8))
-        print("Passed timing, cancellation, app routing, configuration and event checks")
+        print("Passed timing, cancellation, routing, configuration, events, cues and recording mute checks")
     }
 
     static func checkModes() throws {
@@ -174,6 +175,7 @@ enum Checks {
                 precondition(sounds.insert(data).inserted)
                 let audio = try AVAudioPlayer(data: data)
                 precondition((0.09...0.35).contains(audio.duration))
+                precondition(abs(audio.duration - cue.duration(style: style)) < 0.0001)
                 let samples = data.dropFirst(44).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
                 precondition(samples.first == 0 && samples.last == 0)
                 let peak = samples.map { abs(Int($0)) }.max()!

@@ -2,7 +2,7 @@ import SwiftUI
 
 struct Settings: View {
     @ObservedObject var model: Controller
-    private let pages = [("中键语音", "mic"), ("提示音", "waveform"),
+    private let pages = [("中键语音", "mic"), ("声音", "waveform"),
                          ("侧键导航", "arrow.left.arrow.right"), ("通用与权限", "gearshape")]
 
     var body: some View {
@@ -129,14 +129,28 @@ struct Settings: View {
     }
 
     @ViewBuilder private var sounds: some View {
-        Section("声音风格") {
+        Section {
+            Toggle(isOn: $model.draft.autoMute) {
+                Text("录音时自动静音")
+                if !model.supportsMute {
+                    Text("当前系统不支持按进程检测麦克风活动。")
+                } else if model.muteStatus == .failed {
+                    Text(model.muteStatus.label).foregroundStyle(.orange)
+                } else if model.draft.autoMute && model.muteStatus != .off {
+                    Text(model.paused ? "已暂停" : model.muteStatus.label)
+                } else {
+                    Text("微信输入法使用麦克风时静音默认输出，结束后恢复。")
+                }
+            }.disabled(!model.supportsMute && !model.draft.autoMute)
+        }
+        Section("中键提示音") {
             ForEach(SoundStyle.allCases, id: \.self) { style in
                 Button {
                     model.draft.style = style
                 } label: {
                     HStack(spacing: 12) {
                         Image(systemName: style.details.icon).foregroundStyle(.indigo)
-                            .frame(width: 30, height: 30).background(.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                            .frame(width: 24, height: 24).background(.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
                         Text(style.details.name).fontWeight(.medium)
                         Text(style.details.hint).foregroundStyle(.secondary)
                         Spacer()
@@ -153,10 +167,13 @@ struct Settings: View {
                 Text(model.draft.soundLevel.formatted(.percent.precision(.fractionLength(0))))
                     .monospacedDigit().frame(width: 46)
             }
-            cueRow("开始音", .start, $model.draft.playStart)
-            cueRow("结束音", .end, $model.draft.playEnd)
+            HStack(spacing: 20) {
+                cueRow("开始音", .start, $model.draft.playStart)
+                Divider()
+                cueRow("结束音", .end, $model.draft.playEnd)
+            }
         } footer: {
-            Text("试听不会启动录音。音量为零时静音。提示音仅代表中键指令，实际录音状态以输入法为准。")
+            Text("试听不会录音。提示音仅代表中键指令，录音状态以输入法为准。")
         }
     }
 
@@ -219,6 +236,24 @@ struct Settings: View {
                 Button("导入…") { model.transfer(importing: true) }
                 Button("导出…") { model.transfer(importing: false) }
             }
+        }
+    }
+}
+
+extension MuteStatus {
+    var label: String {
+        switch self {
+        case .off: return "保存后生效，支持中键和键盘"
+        case .unavailable: return "等待微信输入法音频进程"
+        case .idle: return "等待录音 · 支持中键和键盘"
+        case .starting: return "已检测到录音，正在确认输出状态"
+        case .muted: return "录音中 · 系统输出已静音"
+        case .alreadyMuted: return "录音前已静音，将保持原样"
+        case .overridden: return "已手动取消静音，本次不再接管"
+        case .unsupported: return "当前输出设备暂时无法自动静音"
+        case .timedOut: return "录音超过 5 分钟，已停止接管"
+        case .restoring: return "正在恢复系统声音"
+        case .failed: return "输出设备未能恢复，请检查系统静音"
         }
     }
 }

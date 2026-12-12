@@ -91,10 +91,15 @@ struct Config: Codable, Equatable {
     private var soundStyle: SoundStyle?
     private var startSound: Bool?
     private var endSound: Bool?
+    private var muteWhileRecording: Bool?
     var threshold = 250
     var click = "fn+space"
     var hold = "rcmd"
     var cueVolume: Double?
+    var autoMute: Bool {
+        get { muteWhileRecording ?? false }
+        set { muteWhileRecording = newValue ? true : nil }
+    }
     var menuHidden: Bool {
         get { hideMenuBar ?? false }
         set { hideMenuBar = newValue ? true : nil }

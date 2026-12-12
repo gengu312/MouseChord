@@ -11,9 +11,10 @@ enum Cue: CaseIterable {
         config.soundLevel > 0 && (self == .start ? config.playStart : config.playEnd)
     }
 
-    func wave(style: SoundStyle = .classic) -> Data {
-        let rate = 48_000
-        let notes: [(frequency: Double, delay: Int, length: Int, level: Double)]
+    private typealias Note = (frequency: Double, delay: Int, length: Int, level: Double)
+
+    private func notes(for style: SoundStyle) -> [Note] {
+        let notes: [Note]
         switch (style, self) {
         case (.classic, .start): notes = [(740, 0, 105, 0.448), (988, 55, 125, 0.56)]
         case (.classic, .end): notes = [(740, 0, 70, 0.364), (587, 38, 82, 0.308)]
@@ -24,9 +25,18 @@ enum Cue: CaseIterable {
         case (.drop, .start): notes = [(470, 0, 150, 0.53)]
         case (.drop, .end): notes = [(760, 0, 145, 0.43)]
         }
-        let frames = notes.map { $0.delay + $0.length }.max()! * rate / 1000
+        return notes
+    }
+
+    func duration(style: SoundStyle) -> TimeInterval {
+        Double(notes(for: style).map { $0.delay + $0.length }.max()!) / 1000
+    }
+
+    func wave(style: SoundStyle = .classic) -> Data {
+        let rate = 48_000
+        let frames = Int((duration(style: style) * Double(rate)).rounded())
         var samples = [Double](repeating: 0, count: frames)
-        for note in notes {
+        for note in notes(for: style) {
             let count = note.length * rate / 1000
             let offset = note.delay * rate / 1000
             for frame in 0..<count {

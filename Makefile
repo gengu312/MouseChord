@@ -21,5 +21,5 @@ build/MouseChord.icns: Assets/MouseChord.png
 
 test:
 	mkdir -p build
-	swiftc $(FLAGS) Sources/Core.swift Sources/Events.swift Sources/WeType.swift Sources/Cues.swift Tests/*.swift -o build/check
+	swiftc $(FLAGS) $(filter-out Sources/App.swift Sources/Settings.swift,$(wildcard Sources/*.swift)) Tests/*.swift -o build/check
 	build/check

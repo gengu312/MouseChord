@@ -91,11 +91,16 @@ final class Monitor {
     private var source: CFRunLoopSource?
     private var router = Router(Config())
     private let emitter = Emitter()
+    private let recordingMute: RecordingMute
     let player = CuePlayer()
     private var cues = CueState()
     private var watchdog: Timer?
     private var watch = ButtonWatch()
     var active: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
+
+    init(recordingMute: RecordingMute) {
+        self.recordingMute = recordingMute
+    }
 
     func start(_ config: Config) {
         stop()
@@ -143,7 +148,10 @@ final class Monitor {
         emitter.run(outputs, button: button)
         for output in outputs {
             if let cue = cues.next(output, now: now, keyAge: keyAge), cue.enabled(in: router.config) {
-                player.play(cue, style: router.config.style, volume: level)
+                let style = router.config.style
+                recordingMute.cue(cue, style: style) { [player] in
+                    player.play(cue, style: style, volume: level)
+                }
             }
         }
     }

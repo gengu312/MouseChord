@@ -3,7 +3,13 @@ import ServiceManagement
 import UniformTypeIdentifiers
 
 final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
-    private let monitor = Monitor()
+    private lazy var recordingMute = RecordingMute { [weak self] status in
+        DispatchQueue.main.async { [weak self] in
+            self?.muteStatus = status
+            self?.refreshStatus()
+        }
+    }
+    private lazy var monitor = Monitor(recordingMute: recordingMute)
     private var item: NSStatusItem!
     private var window: NSWindow?
     private let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -19,6 +25,8 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var login = false
     @Published var page = 0
     @Published var detected: WeTypeShortcuts?
+    @Published private(set) var muteStatus = MuteStatus.off
+    let supportsMute = SystemAudio.supportsInputDetection
 
     func detect() {
         detected = try? WeTypeShortcuts.local()
@@ -57,8 +65,16 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
         return false
     }
 
-    func applicationWillTerminate(_ notification: Notification) { monitor.stop() }
-    @objc private func sleepNow() { asleep = true; monitor.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        monitor.stop()
+        recordingMute.stop()
+    }
+
+    @objc private func sleepNow() {
+        asleep = true
+        monitor.stop()
+        recordingMute.configure(false)
+    }
     @objc private func wake() { asleep = false; restart() }
 
     @objc func restart() {
@@ -75,11 +91,17 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
         NSApp.setActivationPolicy(saved.hidden ? .accessory : .regular)
         item.isVisible = !saved.menuHidden
         if !paused && !asleep && trusted { monitor.start(saved) }
+        recordingMute.configure(!paused && !asleep && saved.autoMute && supportsMute)
         refreshStatus()
     }
 
     private func refreshStatus() {
-        if paused { status = "已暂停" }
+        if muteStatus == .failed { status = "请检查系统静音" }
+        else if paused { status = "已暂停" }
+        else if muteStatus == .muted { status = "录音中 · 已静音" }
+        else if !saved.middle && !saved.sides && saved.autoMute {
+            status = supportsMute ? muteStatus.label : "系统不支持录音检测"
+        }
         else if !saved.middle && !saved.sides { status = "待启用" }
         else if !trusted { status = "等待辅助功能授权" }
         else if !monitor.active { status = "监听未启动，请重新检测" }
@@ -114,7 +136,7 @@ final class Controller: NSObject, NSApplicationDelegate, ObservableObject {
     @objc func quit() { NSApp.terminate(nil) }
 
     var changed: Bool { draft != saved }
-    var listening: Bool { monitor.active }
+    var listening: Bool { monitor.active || muteStatus == .idle || muteStatus == .muted }
 
     func revert() {
         draft = saved
