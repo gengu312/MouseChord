@@ -54,6 +54,12 @@ internal static class Win32
     public const int SW_SHOW = 5;
     public const int SW_RESTORE = 9;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
+    public const int MDT_EFFECTIVE_DPI = 0;
+
+    public const int GWL_EXSTYLE = -20;
+    public const long WS_EX_TRANSPARENT = 0x00000020L;
+    public const long WS_EX_TOOLWINDOW = 0x00000080L;
+    public const long WS_EX_NOACTIVATE = 0x08000000L;
 
     /// <summary>
     /// Custom extra-info tag ("MCHD") so MouseChord recognizes its own synthetic events
@@ -184,6 +190,13 @@ internal static class Win32
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("shcore.dll")]
+    public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -292,6 +305,40 @@ internal static class Win32
         return n > 0 ? sb.ToString() : "";
     }
 
+    public static bool TryGetMonitorDpi(IntPtr hMonitor, out uint dpiX, out uint dpiY)
+    {
+        dpiX = 96;
+        dpiY = 96;
+        if (hMonitor == IntPtr.Zero) return false;
+        try
+        {
+            return GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out dpiX, out dpiY) == 0 && dpiX > 0 && dpiY > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Smoothly returns foreground focus to targetHwnd without flashing maximized Direct3D windows.
+    /// When called while our own window still owns foreground focus, SetForegroundWindow succeeds
+    /// natively with zero AttachThreadInput sync churn and zero BringWindowToTop flash.
+    /// </summary>
+    public static bool RestoreForegroundSmoothly(IntPtr targetHwnd)
+    {
+        if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd)) return false;
+        if (GetForegroundWindow() == targetHwnd) return true;
+
+        if (IsIconic(targetHwnd))
+            ShowWindow(targetHwnd, SW_RESTORE);
+
+        if (SetForegroundWindow(targetHwnd))
+            return true;
+
+        return ForceForeground(targetHwnd);
+    }
+
     /// <summary>
     /// Reliably moves foreground focus to targetHwnd even from background/hook context.
     /// </summary>
@@ -300,6 +347,12 @@ internal static class Win32
         if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd)) return false;
         var fg = GetForegroundWindow();
         if (fg == targetHwnd) return true;
+
+        if (IsIconic(targetHwnd))
+            ShowWindow(targetHwnd, SW_RESTORE);
+
+        if (SetForegroundWindow(targetHwnd))
+            return true;
 
         uint curTid = GetCurrentThreadId();
         uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
@@ -312,6 +365,9 @@ internal static class Win32
                 attachedFg = AttachThreadInput(curTid, fgTid, true);
             if (targetTid != 0 && targetTid != curTid)
                 attachedTarget = AttachThreadInput(curTid, targetTid, true);
+
+            if (SetForegroundWindow(targetHwnd))
+                return true;
 
             BringWindowToTop(targetHwnd);
             return SetForegroundWindow(targetHwnd);

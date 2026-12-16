@@ -581,12 +581,13 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
             if (!Win32.TrySetClipboardText(text))
             {
                 Trace("bridge clipboard write failed");
-                Win32.ForceForeground(remoteHwnd);
+                Win32.RestoreForegroundSmoothly(remoteHwnd);
                 return;
             }
 
-            // Restore focus to GameViewer macOS window
-            Win32.ForceForeground(remoteHwnd);
+            // Focus was already handed back smoothly before fade-out; only ensure if needed.
+            if (Win32.GetForegroundWindow() != remoteHwnd)
+                Win32.RestoreForegroundSmoothly(remoteHwnd);
             Thread.Sleep(pasteDelay);
 
             // Only paste if user hasn't manually switched away to another window!
@@ -605,8 +606,8 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
     private void OnBridgeCancelled(IntPtr remoteHwnd)
     {
         Trace("bridge cancelled");
-        if (remoteHwnd != IntPtr.Zero && Win32.IsWindow(remoteHwnd))
-            Win32.ForceForeground(remoteHwnd);
+        if (remoteHwnd != IntPtr.Zero && Win32.IsWindow(remoteHwnd) && Win32.GetForegroundWindow() != remoteHwnd)
+            Win32.RestoreForegroundSmoothly(remoteHwnd);
     }
 
     private void ForwardCtrlVAsAltV(IntPtr targetHwnd, int delayMs)

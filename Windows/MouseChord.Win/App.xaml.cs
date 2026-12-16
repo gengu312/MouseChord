@@ -12,6 +12,12 @@ namespace MouseChord.Win;
 
 public partial class AppMain : System.Windows.Application
 {
+    static AppMain()
+    {
+        // Enable PerMonitorV2 before WPF/WinForms create any HWND so multi-DPI centering matches GameViewer & WeType.
+        System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
+    }
+
     private const string MutexName = "Local\\MouseChord.Win.SingleInstance.v1";
     private const string ShowMsgName = "MouseChord.Win.ShowSettings.v1";
 
@@ -122,19 +128,36 @@ public partial class AppMain : System.Windows.Application
         void SaveVisual(FrameworkElement root, FrameworkElement capsule, string filePath, bool darkBackdrop)
         {
             const double dpi = 168.0; // 175% HiDPI
-            const double pad = 32.0;
+            const double pad = 36.0;
             double scale = dpi / 96.0;
-            var prevBg = ((System.Windows.Controls.Panel)root).Background;
-            ((System.Windows.Controls.Panel)root).Background = new SolidColorBrush(darkBackdrop
-                ? System.Windows.Media.Color.FromRgb(235, 240, 246)
-                : System.Windows.Media.Color.FromRgb(242, 245, 250));
+            var hostPanel = (System.Windows.Controls.Panel)root;
+            var prevBg = hostPanel.Background;
+
+            // Subtle patterned sample backdrop so real translucency is clearly visible in QA renders
+            var dg = new DrawingGroup();
+            var baseCol = darkBackdrop
+                ? System.Windows.Media.Color.FromRgb(226, 232, 240)
+                : System.Windows.Media.Color.FromRgb(234, 240, 248);
+            var bandCol = darkBackdrop
+                ? System.Windows.Media.Color.FromRgb(198, 210, 226)
+                : System.Windows.Media.Color.FromRgb(210, 222, 238);
+            var accentCol = darkBackdrop
+                ? System.Windows.Media.Color.FromRgb(148, 163, 184)
+                : System.Windows.Media.Color.FromRgb(180, 198, 222);
+
+            dg.Children.Add(new GeometryDrawing(new SolidColorBrush(baseCol), null, new RectangleGeometry(new Rect(0, 0, 684, 288))));
+            for (double y = 18; y < 280; y += 28)
+                dg.Children.Add(new GeometryDrawing(new SolidColorBrush(bandCol), null, new RectangleGeometry(new Rect(28, y, 628, 10), 5, 5)));
+            dg.Children.Add(new GeometryDrawing(new SolidColorBrush(accentCol), null, new EllipseGeometry(new System.Windows.Point(240, 210), 68, 42)));
+            dg.Children.Add(new GeometryDrawing(new SolidColorBrush(accentCol), null, new EllipseGeometry(new System.Windows.Point(455, 195), 76, 46)));
+            hostPanel.Background = new DrawingBrush(dg) { Stretch = Stretch.Fill };
             root.UpdateLayout();
 
             int fullW = (int)Math.Ceiling(root.ActualWidth * scale);
             int fullH = (int)Math.Ceiling(root.ActualHeight * scale);
             var rtb = new RenderTargetBitmap(fullW, fullH, dpi, dpi, PixelFormats.Pbgra32);
             rtb.Render(root);
-            ((System.Windows.Controls.Panel)root).Background = prevBg;
+            hostPanel.Background = prevBg;
 
             var pos = capsule.TransformToAncestor(root).Transform(new System.Windows.Point(0, 0));
             int cx = Math.Max(0, (int)Math.Floor((pos.X - pad) * scale));
@@ -149,15 +172,18 @@ public partial class AppMain : System.Windows.Application
             encoder.Save(fs);
         }
 
-        var (r1, c1) = win.PreparePreview("大圆角浅色半透明胶囊，和微信官方绿色浮窗风格一致。", Core.BridgeStyle.LightGlass, 28);
+        var (r0, c0) = win.PreparePreview("居中对齐的半透明胶囊", Core.BridgeStyle.LightGlass, 28);
+        SaveVisual(r0, c0, Path.Combine(outputDir, "bridge_capsule_short.png"), false);
+
+        var (r1, c1) = win.PreparePreview("大圆角浅色半透明胶囊，居中浮在微信绿条正上方。", Core.BridgeStyle.LightGlass, 72);
         SaveVisual(r1, c1, Path.Combine(outputDir, "bridge_capsule_1line.png"), false);
 
         var (r2, c2) = win.PreparePreview(
-            "如果一次说一大段话，文字会自动在胶囊里平滑换行并向上生长，外层透明画布尺寸不变，所以绝对不会先溢出屏幕再突然把框变大，整体观感顺滑自然。",
+            "如果一次说一大段话，胶囊会先以屏幕中轴为基准向两侧对称展开，达到最大宽度后再平滑换行并向上生长，外层透明画布尺寸不变，结束时优雅淡出不闪屏。",
             Core.BridgeStyle.LightGlass, 135);
         SaveVisual(r2, c2, Path.Combine(outputDir, "bridge_capsule_multi.png"), false);
 
-        var (r3, c3) = win.PreparePreview("深色半透明极光胶囊也同步升级为同等大圆角与柔光阴影。", Core.BridgeStyle.DarkGlass, 62);
+        var (r3, c3) = win.PreparePreview("深色半透明极光胶囊也同步升级为居中弹性大圆角。", Core.BridgeStyle.DarkGlass, 62);
         SaveVisual(r3, c3, Path.Combine(outputDir, "bridge_capsule_dark.png"), true);
 
         win.Hide();

@@ -10,6 +10,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationIcon>Assets\MouseChord.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Version>0.3.0</Version>
     <FileVersion>0.3.0.0</FileVersion>
     <AssemblyVersion>0.3.0.0</AssemblyVersion>
