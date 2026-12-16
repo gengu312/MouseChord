@@ -37,18 +37,21 @@ public static class Cues
     public static double DurationSeconds(SoundStyle style, CueKind cue) =>
         NotesFor(style, cue).Max(n => n.DelayMs + n.LengthMs) / 1000.0;
 
-    public static byte[] SynthesizeWav(SoundStyle style, CueKind cue, double volume = 1.0)
+    public static byte[] SynthesizeWav(SoundStyle style, CueKind cue, double volume = 1.0, int leadInMs = 0, int tailMs = 0)
     {
         const int rate = 48_000;
         double vol = Math.Clamp(volume, 0.0, 1.0);
         var notes = NotesFor(style, cue);
-        int frames = (int)Math.Round(DurationSeconds(style, cue) * rate);
+        int leadFrames = Math.Max(0, leadInMs) * rate / 1000;
+        int tailFrames = Math.Max(0, tailMs) * rate / 1000;
+        int toneFrames = (int)Math.Round(DurationSeconds(style, cue) * rate);
+        int frames = leadFrames + toneFrames + tailFrames;
         var samples = new double[frames];
 
         foreach (var note in notes)
         {
             int count = note.LengthMs * rate / 1000;
-            int offset = note.DelayMs * rate / 1000;
+            int offset = leadFrames + note.DelayMs * rate / 1000;
             double attackSec = style == SoundStyle.Wood ? 0.001 : 0.005;
             double sweep = style == SoundStyle.Drop ? (cue == CueKind.Start ? 1850.0 : -1450.0) : 0.0;
 
@@ -82,8 +85,19 @@ public static class Cues
 
         for (int f = 0; f < frames; f++)
         {
-            double clamped = Math.Clamp(samples[f], -1.0, 1.0);
-            bw.Write((short)Math.Round(clamped * short.MaxValue));
+            short pcm;
+            if (f < leadFrames && vol > 0.001)
+            {
+                // Inaudible -90 dBFS 1-LSB wake-up carrier so Realtek/Intel SST audio amps exit D3 sleep
+                // cleanly before the actual cue note starts.
+                pcm = (short)((f & 1) == 0 ? 1 : -1);
+            }
+            else
+            {
+                double clamped = Math.Clamp(samples[f], -1.0, 1.0);
+                pcm = (short)Math.Round(clamped * short.MaxValue);
+            }
+            bw.Write(pcm);
         }
         bw.Flush();
         return ms.ToArray();
@@ -92,20 +106,43 @@ public static class Cues
 
 public sealed class CuePlayer
 {
-    private readonly object _lock = new();
-    private readonly Dictionary<(SoundStyle, CueKind, int), byte[]> _cache = [];
+    private const long EndpointIdleWakeupThresholdMs = 3500;
+    private const int ColdWakeupLeadInMs = 190;
+    private const int WarmLeadInMs = 15;
+    private const int TailPadMs = 45;
 
-    public void Play(CueKind cue, SoundStyle style, double volume)
+    private readonly object _lock = new();
+    private readonly Dictionary<(SoundStyle, CueKind, int, int, int), byte[]> _cache = [];
+    private long _lastPlaybackFinishedTick;
+
+    /// <summary>
+    /// Plays a cue asynchronously with automatic hardware-sleep wake-up lead-in (for Realtek SST /
+    /// Bluetooth endpoints that enter D3 idle after a few seconds of silence).
+    /// Returns the total WAV duration in milliseconds (lead-in + tone + tail).
+    /// </summary>
+    public int Play(CueKind cue, SoundStyle style, double volume, bool forceWakeup = false, Action? onCompleted = null)
     {
-        if (volume <= 0.001) return;
+        if (volume <= 0.001)
+        {
+            onCompleted?.Invoke();
+            return 0;
+        }
+
+        long now = Environment.TickCount64;
+        long lastFinished = Interlocked.Read(ref _lastPlaybackFinishedTick);
+        bool needWakeup = forceWakeup || lastFinished == 0 || (now - lastFinished >= EndpointIdleWakeupThresholdMs);
+        int leadInMs = needWakeup ? ColdWakeupLeadInMs : WarmLeadInMs;
+        int toneMs = (int)Math.Round(Cues.DurationSeconds(style, cue) * 1000.0);
+        int totalMs = leadInMs + toneMs + TailPadMs;
+
         int volKey = (int)Math.Round(Math.Clamp(volume, 0.0, 1.0) * 100);
         byte[] wav;
         lock (_lock)
         {
-            var key = (style, cue, volKey);
+            var key = (style, cue, volKey, leadInMs, TailPadMs);
             if (!_cache.TryGetValue(key, out wav!))
             {
-                wav = Cues.SynthesizeWav(style, cue, volKey / 100.0);
+                wav = Cues.SynthesizeWav(style, cue, volKey / 100.0, leadInMs, TailPadMs);
                 _cache[key] = wav;
             }
         }
@@ -117,11 +154,18 @@ public sealed class CuePlayer
                 using var ms = new MemoryStream(wav, writable: false);
                 using var player = new SoundPlayer(ms);
                 player.PlaySync();
+                Interlocked.Exchange(ref _lastPlaybackFinishedTick, Environment.TickCount64);
             }
             catch
             {
                 // Ignore transient audio device errors
             }
+            finally
+            {
+                onCompleted?.Invoke();
+            }
         });
+
+        return totalMs;
     }
 }

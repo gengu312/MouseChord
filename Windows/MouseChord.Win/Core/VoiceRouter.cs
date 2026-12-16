@@ -50,6 +50,7 @@ public sealed class VoiceRouter
     public RouterState State { get; private set; } = RouterState.Idle;
     public bool BridgeActive => _bridgeArmed;
     public TriggerKind? ActiveTrigger => _activeTrigger;
+    public TriggerKind? LastTrigger { get; private set; }
 
     public VoiceRouter(Config config)
     {
@@ -90,6 +91,7 @@ public sealed class VoiceRouter
         {
             State = RouterState.DrainingRelease;
             _activeTrigger = trigger;
+            LastTrigger = trigger;
             actions.Add(new(RouterActionKind.TapClickChord, _clickChord));
             actions.Add(new(RouterActionKind.PlayEndCue));
             if (_bridgeArmed)
@@ -105,6 +107,7 @@ public sealed class VoiceRouter
             return (true, actions);
 
         _activeTrigger = trigger;
+        LastTrigger = trigger;
         _bridgeArmed = isUuMacActive && _config.EnableUuMacBridge;
 
         switch (_config.Mode)

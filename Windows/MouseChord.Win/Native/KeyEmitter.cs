@@ -25,6 +25,21 @@ public sealed class KeyEmitter
         SendSingleKey(Win32.VK_BREAK_DUMMY, false, false);
     }
 
+    /// <summary>
+    /// Clears any stale modifier key-down state tracked by downstream hooks (e.g. WeType's
+    /// GlobalKeyHook if it briefly refreshed above ours right before Right Alt was pressed),
+    /// using a dummy break key first so releasing Alt never activates the foreground menu bar.
+    /// </summary>
+    public void ClearModifierKey(ushort vk, bool extended)
+    {
+        lock (_lock)
+        {
+            SendBreakKey();
+            SendSingleKey(vk, false, extended);
+            Thread.Sleep(12);
+        }
+    }
+
     public void TapChord(Chord chord)
     {
         lock (_lock)

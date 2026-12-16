@@ -309,6 +309,16 @@ internal static class Program
 
         var silent = Cues.SynthesizeWav(SoundStyle.Classic, CueKind.Start, 0.0);
         Assert(silent.Skip(44).All(b => b == 0), "volume 0 produces silence");
+
+        // Verify hardware wake-up lead-in + tail padding math
+        var raw = Cues.SynthesizeWav(SoundStyle.Classic, CueKind.Start, 0.8);
+        var padded = Cues.SynthesizeWav(SoundStyle.Classic, CueKind.Start, 0.8, leadInMs: 190, tailMs: 45);
+        int expectedExtraBytes = (190 + 45) * 48_000 / 1000 * 2;
+        Assert(padded.Length == raw.Length + expectedExtraBytes, $"padded length mismatch: {padded.Length} vs {raw.Length + expectedExtraBytes}");
+        // Lead-in uses tiny +/-1 LSB wake-up carrier (<= 1 amplitude, completely inaudible)
+        short s0 = BitConverter.ToInt16(padded, 44);
+        short s1 = BitConverter.ToInt16(padded, 46);
+        Assert(s0 == 1 && s1 == -1, $"expected +/-1 wake-up carrier, got {s0},{s1}");
     }
 
     private static void TestUuPolicy()

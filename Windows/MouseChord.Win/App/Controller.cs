@@ -35,6 +35,7 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
     private long _lastWeTypeActiveTick;
     private long _muteStopSuppressUntilTick;
     private IntPtr _lastMacHwnd;
+    private IntPtr _lastForegroundHwnd;
     private long _lastHookRefreshTick;
     private bool _suppressVKeyUp;
     private bool _disposed;
@@ -303,9 +304,20 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
             if (isDown)
             {
                 var macWin = _uuDiscovery.GetActiveMacWindow();
+                var prevState = _router.State;
                 var (swallow, actions) = _router.OnTriggerDown(TriggerKind.RightAlt, now, macWin is not null);
                 var st = _router.State;
-                _dispatcher.BeginInvoke(() => Trace($"trigger RAlt down mac={macWin is not null} state={st}"));
+                // Reclaim keyboard hook chain head immediately on fresh Right Alt press so WeType's
+                // GlobalKeyHook never sees physical Right Alt auto-repeat while holding.
+                if (prevState == RouterState.Idle && st is RouterState.Pending or RouterState.Holding)
+                {
+                    _dispatcher.BeginInvoke(() =>
+                    {
+                        _hooks.RefreshPriority(keyboard: true, mouse: false);
+                        _lastHookRefreshTick = Environment.TickCount64;
+                        Trace($"trigger RAlt down mac={macWin is not null} state={st}");
+                    });
+                }
                 if (actions.Count > 0)
                     DispatchActions(actions, macWin);
                 return swallow;
@@ -418,10 +430,26 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
                     break;
 
                 case RouterActionKind.PlayStartCue:
+                    _muteStopSuppressUntilTick = 0;
                     if (Cues.IsEnabled(CueKind.Start, _saved))
                     {
-                        _muteSession.AllowStartSoundUntil = NowSec() + Cues.DurationSeconds(_saved.SoundStyle, CueKind.Start);
-                        _cues.Play(CueKind.Start, _saved.SoundStyle, _saved.CueVolume);
+                        int totalMs = _cues.Play(
+                            CueKind.Start, _saved.SoundStyle, _saved.CueVolume,
+                            forceWakeup: false,
+                            onCompleted: () =>
+                            {
+                                _dispatcher.BeginInvoke(() =>
+                                {
+                                    // Allow a brief 70ms DAC drain tail after PlaySync returns before auto-muting
+                                    _muteSession.AllowStartSoundUntil = Math.Min(
+                                        _muteSession.AllowStartSoundUntil,
+                                        NowSec() + 0.07);
+                                });
+                            });
+                        // Generous ceiling so MuteSession never mutes the speaker while Start cue is
+                        // waking Realtek SST from D3 sleep or mid-playback.
+                        _muteSession.AllowStartSoundUntil = NowSec() + (totalMs + 350) / 1000.0;
+                        Trace($"cue start queued totalMs={totalMs}");
                     }
                     break;
 
@@ -434,42 +462,51 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
                     {
                         var style = _saved.SoundStyle;
                         var vol = _saved.CueVolume;
-                        // Give Realtek / Bluetooth audio endpoints enough time (~160ms) to ramp up after WASAPI unmute
-                        int unmuteSettleMs = wasMuted ? 160 : 15;
+                        // Wait briefly after WASAPI unmute and force SST wake-up lead-in so short End cue is never clipped.
+                        int unmuteSettleMs = wasMuted ? 90 : 0;
                         _ = Task.Run(async () =>
                         {
-                            await Task.Delay(unmuteSettleMs);
-                            _cues.Play(CueKind.End, style, vol);
+                            if (unmuteSettleMs > 0)
+                                await Task.Delay(unmuteSettleMs);
+                            _cues.Play(CueKind.End, style, vol, forceWakeup: wasMuted);
                         });
+                        Trace($"cue end queued wasMuted={wasMuted}");
                     }
                     break;
 
                 case RouterActionKind.TapClickChord:
                     if (act.Chord is { } clickChord)
                     {
+                        bool clearRAlt = _router.LastTrigger == TriggerKind.RightAlt && !clickChord.HasAltKey;
                         int preDelay = openedBridge ? 35 : 0;
                         _ = Task.Run(() =>
                         {
                             if (preDelay > 0) Thread.Sleep(preDelay);
+                            if (clearRAlt) _emitter.ClearModifierKey(Win32.VK_RMENU, extended: true);
                             _emitter.TapChord(clickChord);
                         });
+                        Trace($"emit tap {clickChord.Normalized} clearRAlt={clearRAlt}");
                     }
                     break;
 
                 case RouterActionKind.BeginHoldChord:
                     if (act.Chord is { } holdChord)
                     {
+                        bool clearRAlt = (_router.ActiveTrigger ?? _router.LastTrigger) == TriggerKind.RightAlt && !holdChord.HasAltKey;
                         int preDelay = openedBridge ? 35 : 0;
                         _ = Task.Run(() =>
                         {
                             if (preDelay > 0) Thread.Sleep(preDelay);
+                            if (clearRAlt) _emitter.ClearModifierKey(Win32.VK_RMENU, extended: true);
                             _emitter.BeginHold(holdChord);
                         });
+                        Trace($"emit hold {holdChord.Normalized} clearRAlt={clearRAlt}");
                     }
                     break;
 
                 case RouterActionKind.EndHoldChord:
                     _ = Task.Run(() => _emitter.EndHold());
+                    Trace("emit end-hold");
                     break;
 
                 case RouterActionKind.FinalizeBridge:
@@ -543,29 +580,31 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
 
         _uuDiscovery.TickDiscovery();
 
-        // Re-prioritize keyboard & mouse hooks above GameViewer whenever:
-        // 1) a Mac UU window gains focus (including right after our bridge closes),
-        // 2) focus leaves a Mac UU window back to a local Windows app, or
-        // 3) periodically while a Mac UU window stays focused (defeating GameViewer's hook_reinstall).
+        // Re-prioritize keyboard & mouse hooks above BOTH GameViewer.exe and WeType's
+        // periodic GlobalKeyHook refresh timer whenever foreground changes or every 4s while idle,
+        // across both local Windows apps and UU Remote windows.
         if (!_paused && _router.State == RouterState.Idle && !_bridgeForm.IsSessionOpen)
         {
             var activeMac = _uuDiscovery.GetActiveMacWindow();
-            IntPtr hwnd = activeMac?.Hwnd ?? IntPtr.Zero;
+            IntPtr macHwnd = activeMac?.Hwnd ?? IntPtr.Zero;
+            IntPtr fgHwnd = Win32.GetForegroundWindow();
             long now = Environment.TickCount64;
-            bool focusChanged = hwnd != _lastMacHwnd;
-            bool needPeriodic = hwnd != IntPtr.Zero && (now - _lastHookRefreshTick >= 4000);
-            if ((focusChanged && (hwnd != IntPtr.Zero || _lastMacHwnd != IntPtr.Zero)) || needPeriodic)
+            bool macFocusChanged = macHwnd != _lastMacHwnd;
+            bool anyFocusChanged = fgHwnd != _lastForegroundHwnd;
+            bool needPeriodic = now - _lastHookRefreshTick >= 4000;
+            if (macFocusChanged || anyFocusChanged || needPeriodic)
             {
                 bool needKbd = _saved.EnableRightAlt || _saved.EnableUuCtrlVToCmdV || _saved.EnableMiddleButton;
                 bool needMouse = _saved.EnableMiddleButton;
                 _hooks.RefreshPriority(needKbd, needMouse);
                 _lastHookRefreshTick = now;
-                if (focusChanged)
-                    Trace(hwnd != IntPtr.Zero
+                if (macFocusChanged)
+                    Trace(macHwnd != IntPtr.Zero
                         ? $"mac focus hook refreshed: {activeMac!.Value.Title}"
                         : "local focus hook refreshed");
             }
-            _lastMacHwnd = hwnd;
+            _lastMacHwnd = macHwnd;
+            _lastForegroundHwnd = fgHwnd;
         }
 
         UpdateUuStatusText();
