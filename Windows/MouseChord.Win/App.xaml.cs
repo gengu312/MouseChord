@@ -114,23 +114,53 @@ public partial class AppMain : System.Windows.Application
     private static void RenderBridgePreview(string outputDir)
     {
         Directory.CreateDirectory(outputDir);
-        using var form = new VoiceBridgeForm();
-        form.PreparePreview("整体干净优雅、浅色半透明配流转光效，完全不挡住微信官方绿色浮窗。", Core.BridgeStyle.LightGlass, 1.75f, 35f);
-        form.Location = new System.Drawing.Point(-20000, -20000);
-        form.Show();
-        form.ActiveControl = null;
-        form.Refresh();
-        using var bmp = new System.Drawing.Bitmap(form.Width, form.Height);
-        form.DrawToBitmap(bmp, new System.Drawing.Rectangle(0, 0, form.Width, form.Height));
-        bmp.Save(Path.Combine(outputDir, "bridge_aurora.png"), System.Drawing.Imaging.ImageFormat.Png);
+        using var win = new VoiceBridgeForm();
+        win.Left = -20000;
+        win.Top = -20000;
+        win.Show();
 
-        form.PreparePreview("", Core.BridgeStyle.LightGlass, 1.75f, 120f);
-        form.ActiveControl = null;
-        form.Refresh();
-        using var bmp2 = new System.Drawing.Bitmap(form.Width, form.Height);
-        form.DrawToBitmap(bmp2, new System.Drawing.Rectangle(0, 0, form.Width, form.Height));
-        bmp2.Save(Path.Combine(outputDir, "bridge_aurora_idle.png"), System.Drawing.Imaging.ImageFormat.Png);
-        form.Hide();
+        void SaveVisual(FrameworkElement root, FrameworkElement capsule, string filePath, bool darkBackdrop)
+        {
+            const double dpi = 168.0; // 175% HiDPI
+            const double pad = 32.0;
+            double scale = dpi / 96.0;
+            var prevBg = ((System.Windows.Controls.Panel)root).Background;
+            ((System.Windows.Controls.Panel)root).Background = new SolidColorBrush(darkBackdrop
+                ? System.Windows.Media.Color.FromRgb(235, 240, 246)
+                : System.Windows.Media.Color.FromRgb(242, 245, 250));
+            root.UpdateLayout();
+
+            int fullW = (int)Math.Ceiling(root.ActualWidth * scale);
+            int fullH = (int)Math.Ceiling(root.ActualHeight * scale);
+            var rtb = new RenderTargetBitmap(fullW, fullH, dpi, dpi, PixelFormats.Pbgra32);
+            rtb.Render(root);
+            ((System.Windows.Controls.Panel)root).Background = prevBg;
+
+            var pos = capsule.TransformToAncestor(root).Transform(new System.Windows.Point(0, 0));
+            int cx = Math.Max(0, (int)Math.Floor((pos.X - pad) * scale));
+            int cy = Math.Max(0, (int)Math.Floor((pos.Y - pad) * scale));
+            int cw = Math.Min(fullW - cx, (int)Math.Ceiling((capsule.ActualWidth + pad * 2) * scale));
+            int ch = Math.Min(fullH - cy, (int)Math.Ceiling((capsule.ActualHeight + pad * 2) * scale));
+            var cropped = new CroppedBitmap(rtb, new Int32Rect(cx, cy, Math.Max(1, cw), Math.Max(1, ch)));
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(cropped));
+            using var fs = File.Create(filePath);
+            encoder.Save(fs);
+        }
+
+        var (r1, c1) = win.PreparePreview("大圆角浅色半透明胶囊，和微信官方绿色浮窗风格一致。", Core.BridgeStyle.LightGlass, 28);
+        SaveVisual(r1, c1, Path.Combine(outputDir, "bridge_capsule_1line.png"), false);
+
+        var (r2, c2) = win.PreparePreview(
+            "如果一次说一大段话，文字会自动在胶囊里平滑换行并向上生长，外层透明画布尺寸不变，所以绝对不会先溢出屏幕再突然把框变大，整体观感顺滑自然。",
+            Core.BridgeStyle.LightGlass, 135);
+        SaveVisual(r2, c2, Path.Combine(outputDir, "bridge_capsule_multi.png"), false);
+
+        var (r3, c3) = win.PreparePreview("深色半透明极光胶囊也同步升级为同等大圆角与柔光阴影。", Core.BridgeStyle.DarkGlass, 62);
+        SaveVisual(r3, c3, Path.Combine(outputDir, "bridge_capsule_dark.png"), true);
+
+        win.Hide();
     }
 
     protected override void OnExit(ExitEventArgs e)

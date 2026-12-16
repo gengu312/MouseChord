@@ -1,35 +1,64 @@
-using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Shapes;
 using MouseChord.Win.Core;
 using MouseChord.Win.Native;
+using WpfBrushes = System.Windows.Media.Brushes;
+using WpfColor = System.Windows.Media.Color;
+using WpfPoint = System.Windows.Point;
+using WpfRectangle = System.Windows.Shapes.Rectangle;
+using WpfTextBox = System.Windows.Controls.TextBox;
 
 namespace MouseChord.Win.UI;
 
 /// <summary>
-/// Minimal, distraction-free floating Voice Bridge card with a smooth flowing aurora border
-/// ("流转流光效果") hosting a native Win32 EDIT control for WeType TSF compatibility.
-/// Zero redundant titles or device labels; sits cleanly above WeType's bottom-center green pill
-/// with generous clearance and auto-expands height smoothly as dictated text wraps.
+/// Hardware-accelerated layered WPF capsule Voice Bridge ("大圆角流光胶囊").
+/// Uses a fixed-height transparent outer window with a bottom-aligned rounded capsule
+/// so wrapped multi-line dictation expands upward atomically in a single GPU frame —
+/// zero overflow flash, zero Win32 window-resize jump, silky 26-DIP WeType-style pill corners,
+/// and smooth 60fps flowing aurora rim.
 /// </summary>
-public sealed class VoiceBridgeForm : Form
+public sealed class VoiceBridgeForm : Window, IDisposable
 {
-    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
-    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
-    private const int DWMWA_BORDER_COLOR = 34;
-    private const int DWMWCP_ROUND = 2;
-    private const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
-    private const int WS_CLIPCHILDREN = 0x02000000;
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    private const double OuterWindowWidthDip = 684;
+    private const double OuterWindowHeightDip = 288;
+    private const double CardWidthDip = 620;
+    private const double CardMinHeightDip = 56;
+    private const double CardMaxHeightDip = 224;
+    private const double CardBottomMarginDip = 26; // transparent room below capsule for soft shadow
+    private const double ClearanceAboveWorkBottomDip = 122; // floats cleanly above WeType's green pill
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref uint attrValue, int attrSize);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
 
-    private readonly TextBox _editBox;
-    private readonly System.Windows.Forms.Timer _animTimer;
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    private readonly Grid _rootHost;
+    private readonly Grid _capsuleStack;
+    private readonly Border _outerGlowBorder;
+    private readonly Border _rimBorder;
+    private readonly Border _surfaceBorder;
+    private readonly Border _innerSheenBorder;
+    private readonly WpfTextBox _textBox;
+    private readonly Ellipse _waveHalo;
+    private readonly WpfRectangle[] _waveBars = new WpfRectangle[3];
+    private readonly ScaleTransform[] _waveScales = new ScaleTransform[3];
+    private readonly RotateTransform _auroraRotate = new(28, 0.5, 0.5);
+    private readonly RotateTransform _glowRotate = new(28, 0.5, 0.5);
+    private readonly DropShadowEffect _shadowEffect;
+
+    private LinearGradientBrush _rimBrush = null!;
+    private LinearGradientBrush _glowBrush = null!;
 
     private BridgeStyle _style = BridgeStyle.LightGlass;
     private IntPtr _remoteHwnd;
@@ -39,199 +68,267 @@ public sealed class VoiceBridgeForm : Form
     private long _finalizeStartedTick;
     private bool _weTypeSeenActive;
     private long _weTypeHiddenSinceTick;
-    private float _dpiScale = 1.0f;
-    private Rectangle _monitorWorkArea;
-    private int _currentHeightDip = 68;
-
-    // Flowing aurora animation state (only runs while visible)
-    private float _flowAngleDeg;
-    private float _pulsePhase;
-    private double _targetOpacity = 0.93;
-
-    // Palette
-    private Color _surfaceColor = Color.FromArgb(252, 253, 255);
-    private Color _textPrimary = Color.FromArgb(15, 23, 42);
-    private Color[] _flowColors =
-    [
-        Color.FromArgb(52, 211, 153),  // fresh mint emerald (harmonizes with WeType green)
-        Color.FromArgb(56, 189, 248),  // clean sky cyan
-        Color.FromArgb(129, 140, 248), // soft indigo mist
-        Color.FromArgb(45, 212, 191),  // healthy aqua teal
-        Color.FromArgb(52, 211, 153),  // seamless wrap
-    ];
-    private Color[] _sendColors =
-    [
-        Color.FromArgb(16, 185, 129),
-        Color.FromArgb(6, 182, 212),
-        Color.FromArgb(52, 211, 153),
-        Color.FromArgb(16, 185, 129),
-    ];
+    private bool _disposed;
 
     public bool IsSessionOpen { get; private set; }
     public bool IsFinalizing => _isFinalizing;
     public IntPtr RemoteHwnd => _remoteHwnd;
-    public string CurrentText => _editBox.Text;
+    public string CurrentText => _textBox.Text;
 
     public event Action<IntPtr, string>? TextReadyForRemote;
     public event Action<IntPtr>? SessionCancelled;
 
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            var cp = base.CreateParams;
-            cp.Style |= WS_CLIPCHILDREN;
-            return cp;
-        }
-    }
-
     public VoiceBridgeForm()
     {
-        AutoScaleMode = AutoScaleMode.None;
-        FormBorderStyle = FormBorderStyle.None;
-        StartPosition = FormStartPosition.Manual;
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = WpfBrushes.Transparent;
+        ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
-        TopMost = true;
-        DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        Opacity = 0.93;
+        Topmost = true;
+        ShowActivated = true;
+        Width = OuterWindowWidthDip;
+        Height = OuterWindowHeightDip;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
 
-        _editBox = new TextBox
+        _shadowEffect = new DropShadowEffect
         {
-            Multiline = true,
-            WordWrap = true,
-            BorderStyle = BorderStyle.None,
-            ImeMode = ImeMode.On,
-            ScrollBars = ScrollBars.None
+            BlurRadius = 22,
+            ShadowDepth = 5,
+            Direction = 270,
+            Opacity = 0.14,
+            Color = WpfColor.FromRgb(15, 23, 42)
         };
-        _editBox.TextChanged += (_, _) =>
+
+        // Soft ambient aurora halo behind the capsule rim
+        _outerGlowBorder = new Border
+        {
+            CornerRadius = new CornerRadius(28),
+            BorderThickness = new Thickness(3.2),
+            Background = WpfBrushes.Transparent,
+            Opacity = 0.34,
+            IsHitTestVisible = false,
+            Effect = new BlurEffect { Radius = 9, KernelType = KernelType.Gaussian }
+        };
+
+        // Crisp concentric flowing aurora rim (CornerRadius 28 wraps inner 25.8 cleanly)
+        _rimBorder = new Border
+        {
+            CornerRadius = new CornerRadius(28),
+            Padding = new Thickness(2.2),
+            Effect = _shadowEffect
+        };
+
+        // Translucent frosted porcelain card (text inside stays 100% opaque & razor sharp!)
+        _surfaceBorder = new Border
+        {
+            CornerRadius = new CornerRadius(25.8),
+            MinHeight = CardMinHeightDip,
+            MaxHeight = CardMaxHeightDip,
+            ClipToBounds = true
+        };
+
+        // Delicate 1px inner top glass sheen
+        _innerSheenBorder = new Border
+        {
+            CornerRadius = new CornerRadius(25.8),
+            BorderThickness = new Thickness(1),
+            Background = WpfBrushes.Transparent,
+            IsHitTestVisible = false
+        };
+
+        var cardGrid = new Grid();
+        var contentGrid = new Grid();
+        contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // Serene 3-bar breathing voice wave motif on the left (pinned cleanly to line 1 center!)
+        var motifContainer = new Grid
+        {
+            Width = 28,
+            Height = 28,
+            Margin = new Thickness(15, 14, 10, 14),
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false
+        };
+
+        _waveHalo = new Ellipse
+        {
+            Width = 28,
+            Height = 28,
+            Fill = new SolidColorBrush(WpfColor.FromArgb(30, 16, 185, 129))
+        };
+        motifContainer.Children.Add(_waveHalo);
+
+        var barsPanel = new StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        double[] barHeights = [9, 15, 10];
+        for (int i = 0; i < 3; i++)
+        {
+            _waveScales[i] = new ScaleTransform(1.0, 1.0);
+            _waveBars[i] = new WpfRectangle
+            {
+                Width = 3.0,
+                Height = barHeights[i],
+                RadiusX = 1.5,
+                RadiusY = 1.5,
+                Margin = new Thickness(i == 0 ? 0 : 2.6, 0, 0, 0),
+                Fill = new SolidColorBrush(WpfColor.FromRgb(16, 185, 129)),
+                RenderTransformOrigin = new WpfPoint(0.5, 0.5),
+                RenderTransform = _waveScales[i]
+            };
+            barsPanel.Children.Add(_waveBars[i]);
+        }
+        motifContainer.Children.Add(barsPanel);
+        Grid.SetColumn(motifContainer, 0);
+        contentGrid.Children.Add(motifContainer);
+
+        // Native WPF TSF-enabled TextBox: auto-wraps & grows upward atomically with zero overflow flash!
+        _textBox = new WpfTextBox
+        {
+            Background = WpfBrushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 15, 22, 15),
+            FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI, Segoe UI"),
+            FontSize = 16.5,
+            TextWrapping = TextWrapping.Wrap,
+            AcceptsReturn = true,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            MaxHeight = CardMaxHeightDip - 30,
+            IsUndoEnabled = false,
+            CaretBrush = new SolidColorBrush(WpfColor.FromRgb(16, 185, 129)),
+            SelectionBrush = new SolidColorBrush(WpfColor.FromArgb(64, 56, 189, 248))
+        };
+        TextOptions.SetTextFormattingMode(_textBox, TextFormattingMode.Ideal);
+        TextOptions.SetTextRenderingMode(_textBox, TextRenderingMode.ClearType);
+        InputMethod.SetIsInputMethodEnabled(_textBox, true);
+        InputMethod.SetPreferredImeState(_textBox, InputMethodState.On);
+
+        _textBox.TextChanged += (_, _) =>
         {
             _lastTextChangeTick = Environment.TickCount64;
-            AdjustHeightToContent();
+            _textBox.ScrollToEnd();
         };
 
-        Controls.Add(_editBox);
+        Grid.SetColumn(_textBox, 1);
+        contentGrid.Children.Add(_textBox);
 
-        _animTimer = new System.Windows.Forms.Timer { Interval = 25 }; // smooth ~40fps
-        _animTimer.Tick += (_, _) => OnAnimTick();
+        cardGrid.Children.Add(contentGrid);
+        cardGrid.Children.Add(_innerSheenBorder);
+        _surfaceBorder.Child = cardGrid;
+        _rimBorder.Child = _surfaceBorder;
 
+        _capsuleStack = new Grid
+        {
+            Width = CardWidthDip,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, CardBottomMarginDip)
+        };
+        _capsuleStack.Children.Add(_outerGlowBorder);
+        _capsuleStack.Children.Add(_rimBorder);
+
+        _rootHost = new Grid { Background = WpfBrushes.Transparent };
+        _rootHost.Children.Add(_capsuleStack);
+        Content = _rootHost;
+
+        BuildAuroraBrushes(finalizing: false);
         ApplyStyle(BridgeStyle.LightGlass);
-        ApplyMetricsForDpi(1.0f);
+
+        SourceInitialized += (_, _) => ApplyToolWindowStyle();
     }
 
-    private int S(double dip) => (int)Math.Round(dip * _dpiScale);
-
-    private void OnAnimTick()
+    private void ApplyToolWindowStyle()
     {
-        if (!Visible || _style == BridgeStyle.Hidden)
+        try
         {
-            _animTimer.Stop();
-            return;
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+            SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_TOOLWINDOW));
         }
-
-        // Smooth continuous aurora orbit (~3.6s per cycle, speeds up subtly while sending)
-        _flowAngleDeg = (_flowAngleDeg + (_isFinalizing ? 6.5f : 2.6f)) % 360f;
-        _pulsePhase = (_pulsePhase + (_isFinalizing ? 0.22f : 0.10f)) % ((float)(Math.PI * 2));
-
-        // Gentle fade-in toward target opacity
-        if (Opacity < _targetOpacity)
-            Opacity = Math.Min(_targetOpacity, Opacity + 0.14);
-
-        Invalidate();
+        catch { }
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    private void BuildAuroraBrushes(bool finalizing)
     {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        GradientStopCollection stops = finalizing
+            ? new GradientStopCollection
+            {
+                new(WpfColor.FromRgb(16, 185, 129), 0.00),
+                new(WpfColor.FromRgb(6, 182, 212), 0.35),
+                new(WpfColor.FromRgb(52, 211, 153), 0.70),
+                new(WpfColor.FromRgb(16, 185, 129), 1.00),
+            }
+            : new GradientStopCollection
+            {
+                new(WpfColor.FromRgb(52, 211, 153), 0.00),  // fresh mint emerald
+                new(WpfColor.FromRgb(45, 212, 191), 0.25),  // healthy aqua teal
+                new(WpfColor.FromRgb(56, 189, 248), 0.50),  // clean sky cyan
+                new(WpfColor.FromRgb(129, 140, 248), 0.76), // soft periwinkle mist
+                new(WpfColor.FromRgb(52, 211, 153), 1.00),  // seamless loop
+            };
 
-        using var bg = new SolidBrush(_surfaceColor);
-        g.FillRectangle(bg, ClientRectangle);
-
-        if (_style == BridgeStyle.Hidden || Width < 20 || Height < 20)
-            return;
-
-        float borderW = Math.Max(2.0f, 2.4f * _dpiScale);
-        float inset = borderW / 2f + 0.5f;
-        var borderRect = new RectangleF(inset, inset, Width - inset * 2f - 1f, Height - inset * 2f - 1f);
-        // Match Windows 11 DWM DWMWCP_ROUND (8 DIP) so the aurora rim hugs native rounded corners cleanly
-        float radius = Math.Max(4f, 8.0f * _dpiScale - inset);
-
-        var palette = _isFinalizing ? _sendColors : _flowColors;
-        using var path = RoundedRectF(borderRect, radius);
-
-        // Soft outer luminous aura
-        using (var auraBrush = new LinearGradientBrush(ClientRectangle, palette[0], palette[1], _flowAngleDeg, false))
+        _rimBrush = new LinearGradientBrush(stops, new WpfPoint(0, 0), new WpfPoint(1, 1))
         {
-            auraBrush.InterpolationColors = BuildColorBlend(palette, _style == BridgeStyle.DarkGlass ? 150 : 120);
-            using var auraPen = new Pen(auraBrush, borderW + 2.4f * _dpiScale) { LineJoin = LineJoin.Round };
-            g.DrawPath(auraPen, path);
-        }
-
-        // Crisp flowing gradient rim
-        using (var rimBrush = new LinearGradientBrush(ClientRectangle, palette[0], palette[1], _flowAngleDeg, false))
+            RelativeTransform = _auroraRotate
+        };
+        _glowBrush = new LinearGradientBrush(stops.Clone(), new WpfPoint(0, 0), new WpfPoint(1, 1))
         {
-            rimBrush.InterpolationColors = BuildColorBlend(palette, _style == BridgeStyle.DarkGlass ? 235 : 220);
-            using var rimPen = new Pen(rimBrush, borderW) { LineJoin = LineJoin.Round };
-            g.DrawPath(rimPen, path);
-        }
+            RelativeTransform = _glowRotate
+        };
 
-        // Minimal breathing voice wave motif on the left (3 serene vertical bars, zero text clutter)
-        DrawLeftWaveMotif(g);
+        _rimBorder.Background = _rimBrush;
+        _outerGlowBorder.BorderBrush = _glowBrush;
+
+        var accent = finalizing
+            ? WpfColor.FromRgb(6, 182, 212)
+            : WpfColor.FromRgb(16, 185, 129);
+        _waveHalo.Fill = new SolidColorBrush(WpfColor.FromArgb(_style == BridgeStyle.DarkGlass ? (byte)42 : (byte)30, accent.R, accent.G, accent.B));
+        foreach (var bar in _waveBars)
+            bar.Fill = new SolidColorBrush(accent);
     }
 
-    private void DrawLeftWaveMotif(Graphics g)
+    private void StartAnimations(bool fast)
     {
-        float cx = S(26);
-        float cy = Height / 2f;
-        float barW = Math.Max(2.5f, 3.0f * _dpiScale);
-        float gap = Math.Max(3.5f, 4.2f * _dpiScale);
-        float[] baseH = [8f, 15f, 10f];
-        float[] phaseOff = [0f, 1.1f, 2.2f];
-
-        Color barColor = _isFinalizing
-            ? Color.FromArgb(6, 182, 212)
-            : Color.FromArgb(16, 185, 129);
-
-        // Subtle soft halo behind the motif
-        float haloR = S(14);
-        using (var halo = new SolidBrush(Color.FromArgb(_style == BridgeStyle.DarkGlass ? 32 : 26, barColor)))
-            g.FillEllipse(halo, cx - haloR, cy - haloR, haloR * 2, haloR * 2);
-
-        using var brush = new SolidBrush(barColor);
-        for (int i = -1; i <= 1; i++)
+        double orbitSec = fast ? 1.5 : 3.8;
+        var orbit = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(orbitSec))
         {
-            float wave = 0.55f + 0.45f * MathF.Sin(_pulsePhase + phaseOff[i + 1]);
-            float h = S(baseH[i + 1]) * wave;
-            float x = cx + i * (barW + gap) - barW / 2f;
-            float y = cy - h / 2f;
-            using var barPath = RoundedRectF(new RectangleF(x, y, barW, Math.Max(barW, h)), barW / 2f);
-            g.FillPath(brush, barPath);
+            RepeatBehavior = RepeatBehavior.Forever
+        };
+        _auroraRotate.BeginAnimation(RotateTransform.AngleProperty, orbit);
+        _glowRotate.BeginAnimation(RotateTransform.AngleProperty, orbit.Clone());
+
+        double[] durations = fast ? [0.45, 0.55, 0.48] : [0.95, 1.15, 1.02];
+        double[] delays = [0.0, 0.18, 0.36];
+        for (int i = 0; i < 3; i++)
+        {
+            var pulse = new DoubleAnimation(0.55, 1.12, TimeSpan.FromSeconds(durations[i]))
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                BeginTime = TimeSpan.FromSeconds(delays[i]),
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+            _waveScales[i].BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
         }
     }
 
-    private static ColorBlend BuildColorBlend(Color[] colors, int alpha)
+    private void StopAnimations()
     {
-        var blend = new ColorBlend(colors.Length);
-        for (int i = 0; i < colors.Length; i++)
-        {
-            blend.Positions[i] = (float)i / (colors.Length - 1);
-            blend.Colors[i] = Color.FromArgb(alpha, colors[i]);
-        }
-        return blend;
-    }
-
-    private static GraphicsPath RoundedRectF(RectangleF b, float r)
-    {
-        float d = Math.Min(r * 2f, Math.Min(b.Width, b.Height));
-        var path = new GraphicsPath();
-        path.AddArc(b.X, b.Y, d, d, 180, 90);
-        path.AddArc(b.Right - d, b.Y, d, d, 270, 90);
-        path.AddArc(b.Right - d, b.Bottom - d, d, d, 0, 90);
-        path.AddArc(b.X, b.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
+        _auroraRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+        _glowRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+        for (int i = 0; i < 3; i++)
+            _waveScales[i].BeginAnimation(ScaleTransform.ScaleYProperty, null);
     }
 
     public void ApplyStyle(BridgeStyle style)
@@ -239,120 +336,38 @@ public sealed class VoiceBridgeForm : Form
         _style = style;
         if (style == BridgeStyle.DarkGlass)
         {
-            _surfaceColor = Color.FromArgb(24, 28, 36);
-            _textPrimary = Color.FromArgb(245, 248, 255);
-            _targetOpacity = 0.90;
+            Width = OuterWindowWidthDip;
+            Height = OuterWindowHeightDip;
+            _capsuleStack.Visibility = Visibility.Visible;
+            _surfaceBorder.Background = new SolidColorBrush(WpfColor.FromArgb(232, 22, 27, 36));
+            _innerSheenBorder.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(34, 255, 255, 255));
+            _textBox.Foreground = new SolidColorBrush(WpfColor.FromRgb(244, 247, 255));
+            _outerGlowBorder.Opacity = 0.44;
+            _shadowEffect.Opacity = 0.34;
+            Opacity = 1.0;
         }
         else if (style == BridgeStyle.Hidden)
         {
-            _surfaceColor = Color.FromArgb(252, 253, 255);
-            _targetOpacity = 0.0;
-            Opacity = 0.0;
+            Width = 4;
+            Height = 4;
+            // Keep visual tree Visible so _textBox stays TSF-focusable; near-zero opacity is invisible to the eye
+            _capsuleStack.Visibility = Visibility.Visible;
+            Opacity = 0.004;
         }
         else // LightGlass (default)
         {
-            _surfaceColor = Color.FromArgb(252, 253, 255);
-            _textPrimary = Color.FromArgb(15, 23, 42);
-            _targetOpacity = 0.93;
+            Width = OuterWindowWidthDip;
+            Height = OuterWindowHeightDip;
+            _capsuleStack.Visibility = Visibility.Visible;
+            _surfaceBorder.Background = new SolidColorBrush(WpfColor.FromArgb(240, 252, 254, 255));
+            _innerSheenBorder.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(170, 255, 255, 255));
+            _textBox.Foreground = new SolidColorBrush(WpfColor.FromRgb(15, 23, 42));
+            _outerGlowBorder.Opacity = 0.34;
+            _shadowEffect.Opacity = 0.14;
+            Opacity = 1.0;
         }
 
-        BackColor = _surfaceColor;
-        ForeColor = _textPrimary;
-        _editBox.BackColor = _surfaceColor;
-        _editBox.ForeColor = _textPrimary;
-
-        if (IsHandleCreated)
-            ApplyDwmAttributes();
-
-        Invalidate();
-    }
-
-    private float _appliedFontScale;
-
-    private void ApplyMetricsForDpi(float scale)
-    {
-        _dpiScale = Math.Clamp(scale, 1.0f, 3.0f);
-
-        if (_style == BridgeStyle.Hidden)
-        {
-            Size = new Size(4, 4);
-            return;
-        }
-
-        if (Math.Abs(_appliedFontScale - _dpiScale) > 0.01f)
-        {
-            var oldEditFont = _editBox.Font;
-            _editBox.Font = new Font("Microsoft YaHei UI", 17.5f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-            if (_appliedFontScale > 0)
-                oldEditFont?.Dispose();
-            _appliedFontScale = _dpiScale;
-        }
-
-        _currentHeightDip = 64;
-        Size = new Size(S(580), S(_currentHeightDip));
-        LayoutEditArea();
-    }
-
-    private void LayoutEditArea()
-    {
-        if (_style == BridgeStyle.Hidden) return;
-        int left = S(50);
-        int rightPad = S(22);
-        int top = S(18);
-        int bottomPad = S(16);
-        int w = Math.Max(40, Width - left - rightPad);
-        int h = Math.Max(20, Height - top - bottomPad);
-
-        _editBox.Location = new Point(left, top);
-        _editBox.Size = new Size(w, h);
-    }
-
-    private void AdjustHeightToContent()
-    {
-        if (_style == BridgeStyle.Hidden || !IsHandleCreated) return;
-        string txt = _editBox.Text;
-        int desiredDip = 64;
-        if (!string.IsNullOrEmpty(txt))
-        {
-            var measured = TextRenderer.MeasureText(
-                txt,
-                _editBox.Font,
-                new Size(Math.Max(100, _editBox.Width - S(4)), int.MaxValue),
-                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-            int contentDip = (int)Math.Ceiling(measured.Height / _dpiScale);
-            desiredDip = Math.Clamp(contentDip + 36, 64, 148);
-        }
-
-        if (desiredDip == _currentHeightDip) return;
-        int oldBottom = Bottom;
-        _currentHeightDip = desiredDip;
-        Height = S(_currentHeightDip);
-        // Keep bottom edge anchored cleanly above WeType's green pill while growing upward!
-        if (_monitorWorkArea.Height > 0)
-            Top = Math.Max(_monitorWorkArea.Top + S(16), oldBottom - Height);
-        LayoutEditArea();
-        Invalidate();
-    }
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        ApplyDwmAttributes();
-    }
-
-    private void ApplyDwmAttributes()
-    {
-        try
-        {
-            int pref = DWMWCP_ROUND;
-            DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
-            int dark = _style == BridgeStyle.DarkGlass ? 1 : 0;
-            DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
-            // Suppress static DWM border so our flowing aurora rim shines cleanly
-            uint none = DWMWA_COLOR_NONE;
-            DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref none, sizeof(uint));
-        }
-        catch { }
+        BuildAuroraBrushes(_isFinalizing);
     }
 
     public void OpenForRemote(IntPtr remoteHwnd, string targetTitle, BridgeStyle style)
@@ -366,48 +381,62 @@ public sealed class VoiceBridgeForm : Form
         IsSessionOpen = true;
 
         ApplyStyle(style);
-        _editBox.Clear();
-
-        if (!IsHandleCreated) CreateHandle();
-        uint dpi = Win32.GetDpiForWindow(remoteHwnd != IntPtr.Zero ? remoteHwnd : Handle);
-        ApplyMetricsForDpi(dpi > 0 ? dpi / 96.0f : 1.0f);
-
+        _textBox.Clear();
         PositionOnRemoteMonitor(remoteHwnd);
+
+        if (!IsVisible)
+            Show();
 
         if (_style != BridgeStyle.Hidden)
         {
-            Opacity = 0.25; // start subtle fade-in
-            _animTimer.Start();
-        }
-        else
-        {
-            Opacity = 0.0;
+            // Silky 140ms fade-in + 60fps GPU flowing aurora
+            BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(140))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            });
+            StartAnimations(fast: false);
         }
 
-        if (!Visible)
-            Show();
-
-        Win32.ForceForeground(Handle);
-        _editBox.Focus();
+        var hwnd = new WindowInteropHelper(this).EnsureHandle();
+        Win32.ForceForeground(hwnd);
+        Activate();
+        _textBox.Focus();
+        Keyboard.Focus(_textBox);
+        _textBox.CaretIndex = _textBox.Text.Length;
     }
 
     /// <summary>
-    /// Populates sample state for offscreen visual QA screenshot capture.
+    /// Configures sample state for offscreen high-DPI visual QA rendering.
     /// </summary>
-    public void PreparePreview(string sampleText, BridgeStyle style, float dpiScale, float angleDeg = 32f)
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
-        if (!IsHandleCreated) CreateHandle();
+        if (!_disposed)
+        {
+            e.Cancel = true;
+            CancelAndRestore();
+            return;
+        }
+        base.OnClosing(e);
+    }
+
+    public (FrameworkElement Root, FrameworkElement Capsule) PreparePreview(string sampleText, BridgeStyle style, double angleDeg = 28)
+    {
         _isFinalizing = false;
-        _flowAngleDeg = angleDeg;
-        _pulsePhase = 0.8f;
         ApplyStyle(style);
-        Opacity = _targetOpacity;
-        ApplyMetricsForDpi(dpiScale);
-        _editBox.Text = sampleText;
-        _editBox.SelectionStart = _editBox.TextLength;
-        _editBox.SelectionLength = 0;
-        AdjustHeightToContent();
-        Invalidate();
+        StopAnimations();
+        BeginAnimation(OpacityProperty, null);
+        Opacity = 1.0;
+        _auroraRotate.Angle = angleDeg;
+        _glowRotate.Angle = angleDeg;
+        _waveScales[0].ScaleY = 0.78;
+        _waveScales[1].ScaleY = 1.05;
+        _waveScales[2].ScaleY = 0.85;
+        _textBox.Text = sampleText;
+        _textBox.CaretIndex = _textBox.Text.Length;
+        _rootHost.Measure(new System.Windows.Size(OuterWindowWidthDip, OuterWindowHeightDip));
+        _rootHost.Arrange(new Rect(0, 0, OuterWindowWidthDip, OuterWindowHeightDip));
+        _rootHost.UpdateLayout();
+        return (_rootHost, _capsuleStack);
     }
 
     public void BeginFinalize()
@@ -416,7 +445,9 @@ public sealed class VoiceBridgeForm : Form
         _isFinalizing = true;
         _finalizeStartedTick = Environment.TickCount64;
         _weTypeHiddenSinceTick = 0;
-        Invalidate();
+        BuildAuroraBrushes(finalizing: true);
+        if (_style != BridgeStyle.Hidden && IsVisible)
+            StartAnimations(fast: true);
     }
 
     public void PollFinalize(WeTypeStatus weType, bool clipboardOwnedByWeType, int settleDelayMs)
@@ -447,7 +478,7 @@ public sealed class VoiceBridgeForm : Form
             && (now - _lastTextChangeTick >= settleDelayMs);
 
         bool timedOut = sinceFinalize >= 3000;
-        bool neverStartedAndEmpty = !_weTypeSeenActive && sinceFinalize >= 550 && string.IsNullOrEmpty(_editBox.Text);
+        bool neverStartedAndEmpty = !_weTypeSeenActive && sinceFinalize >= 550 && string.IsNullOrEmpty(_textBox.Text);
 
         if (!settledAfterHide && !timedOut && !neverStartedAndEmpty)
             return;
@@ -458,7 +489,7 @@ public sealed class VoiceBridgeForm : Form
     private void CompleteDelivery(bool clipboardOwnedByWeType)
     {
         IntPtr target = _remoteHwnd;
-        string boxText = _editBox.Text;
+        string boxText = _textBox.Text;
 
         bool clipChanged = Win32.GetClipboardSequenceNumber() != _clipSeqAtOpen;
         string? clipText = (string.IsNullOrEmpty(boxText) && clipChanged && clipboardOwnedByWeType)
@@ -485,11 +516,12 @@ public sealed class VoiceBridgeForm : Form
 
     private void CloseVisualState()
     {
-        _animTimer.Stop();
+        StopAnimations();
+        BeginAnimation(OpacityProperty, null);
         IsSessionOpen = false;
         _isFinalizing = false;
-        _editBox.Clear();
-        if (Visible)
+        _textBox.Clear();
+        if (IsVisible)
             Hide();
     }
 
@@ -497,42 +529,47 @@ public sealed class VoiceBridgeForm : Form
     {
         IntPtr monitor = Win32.MonitorFromWindow(remoteHwnd, Win32.MONITOR_DEFAULTTONEAREST);
         var mi = new Win32.MONITORINFO { cbSize = Marshal.SizeOf<Win32.MONITORINFO>() };
+        double scale = 1.0;
+        uint dpi = Win32.GetDpiForWindow(remoteHwnd != IntPtr.Zero ? remoteHwnd : new WindowInteropHelper(this).EnsureHandle());
+        if (dpi > 0) scale = dpi / 96.0;
+
+        double workLeft, workTop, workWidth, workHeight;
         if (monitor != IntPtr.Zero && Win32.GetMonitorInfo(monitor, ref mi))
         {
-            _monitorWorkArea = new Rectangle(mi.rcWork.Left, mi.rcWork.Top,
-                mi.rcWork.Right - mi.rcWork.Left, mi.rcWork.Bottom - mi.rcWork.Top);
+            workLeft = mi.rcWork.Left / scale;
+            workTop = mi.rcWork.Top / scale;
+            workWidth = (mi.rcWork.Right - mi.rcWork.Left) / scale;
+            workHeight = (mi.rcWork.Bottom - mi.rcWork.Top) / scale;
         }
         else
         {
-            _monitorWorkArea = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+            var wa = SystemParameters.WorkArea;
+            workLeft = wa.Left;
+            workTop = wa.Top;
+            workWidth = wa.Width;
+            workHeight = wa.Height;
         }
 
         if (_style == BridgeStyle.Hidden)
         {
-            Location = new Point(_monitorWorkArea.Left + 8, _monitorWorkArea.Bottom - 8);
+            Left = workLeft + 8;
+            Top = workTop + workHeight - 8;
             return;
         }
 
-        // WeType's official green mic pill sits right above the Windows taskbar (~25..63 DIP above workArea.Bottom),
-        // leaving too little room below it without clipping into the taskbar. Anchoring 124 DIP above workArea.Bottom
-        // floats cohesively right above WeType's green pill + tooltips with generous clearance and upward auto-expansion.
-        int clearanceAboveWorkBottom = S(124);
-        int x = _monitorWorkArea.Left + Math.Max(16, (_monitorWorkArea.Width - Width) / 2);
-        int y = Math.Max(_monitorWorkArea.Top + S(16), _monitorWorkArea.Bottom - Height - clearanceAboveWorkBottom);
-        Location = new Point(x, y);
+        // Visible capsule bottom sits ClearanceAboveWorkBottomDip above workArea bottom.
+        // Outer transparent window extends CardBottomMarginDip below the capsule for shadow room.
+        double visibleBottomY = workTop + workHeight - ClearanceAboveWorkBottomDip;
+        double outerTop = visibleBottomY + CardBottomMarginDip - OuterWindowHeightDip;
+        Left = workLeft + Math.Max(8, (workWidth - OuterWindowWidthDip) / 2.0);
+        Top = Math.Max(workTop + 4, outerTop);
     }
 
-    protected override void Dispose(bool disposing)
+    public void Dispose()
     {
-        if (disposing)
-        {
-            _animTimer.Dispose();
-            if (_appliedFontScale > 0)
-            {
-                _editBox.Font?.Dispose();
-                _appliedFontScale = 0;
-            }
-        }
-        base.Dispose(disposing);
+        if (_disposed) return;
+        _disposed = true;
+        StopAnimations();
+        try { Close(); } catch { }
     }
 }
