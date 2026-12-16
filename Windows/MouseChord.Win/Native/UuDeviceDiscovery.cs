@@ -124,7 +124,7 @@ public sealed class UuDeviceDiscovery
             _queryRunning = false;
             if (uuPid != _watchedUuPid) return;
             _macTitles = next;
-            _refreshAfterTick = Environment.TickCount64 + (ok ? 30_000 : 2_000);
+            _refreshAfterTick = Environment.TickCount64 + (ok ? 300_000 : 3_000);
         }
     }
 

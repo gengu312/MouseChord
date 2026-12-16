@@ -35,6 +35,7 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
     private long _lastWeTypeActiveTick;
     private long _muteStopSuppressUntilTick;
     private IntPtr _lastMacHwnd;
+    private long _lastHookRefreshTick;
     private bool _suppressVKeyUp;
     private bool _disposed;
 
@@ -107,7 +108,7 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
         _uuDiscovery.TickDiscovery();
         _tickTimer.Start();
         _discoveryTimer.Start();
-        Trace("started");
+        Trace($"started kbd={_hooks.KeyboardHookActive} mouse={_hooks.MouseHookActive}");
     }
 
     private void LoadConfig()
@@ -303,6 +304,8 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
             {
                 var macWin = _uuDiscovery.GetActiveMacWindow();
                 var (swallow, actions) = _router.OnTriggerDown(TriggerKind.RightAlt, now, macWin is not null);
+                var st = _router.State;
+                _dispatcher.BeginInvoke(() => Trace($"trigger RAlt down mac={macWin is not null} state={st}"));
                 if (actions.Count > 0)
                     DispatchActions(actions, macWin);
                 return swallow;
@@ -373,6 +376,8 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
         {
             var macWin = _uuDiscovery.GetActiveMacWindow();
             var (swallow, actions) = _router.OnTriggerDown(TriggerKind.MiddleButton, now, macWin is not null);
+            var st = _router.State;
+            _dispatcher.BeginInvoke(() => Trace($"trigger MButton down mac={macWin is not null} state={st}"));
             if (actions.Count > 0)
                 DispatchActions(actions, macWin);
             return swallow;
@@ -405,6 +410,7 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
                     var target = macWin ?? _uuDiscovery.GetActiveMacWindow();
                     if (target is { } t)
                     {
+                        _lastMacHwnd = IntPtr.Zero;
                         _bridgeForm.OpenForRemote(t.Hwnd, t.Title, _saved.UuBridgeStyle);
                         openedBridge = true;
                         Trace($"bridge opened for {t.Title} style={_saved.UuBridgeStyle}");
@@ -525,17 +531,27 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
 
         _uuDiscovery.TickDiscovery();
 
-        // Re-prioritize keyboard & mouse hooks above GameViewer whenever a Mac UU window gains focus
+        // Re-prioritize keyboard & mouse hooks above GameViewer whenever:
+        // 1) a Mac UU window gains focus (including right after our bridge closes),
+        // 2) focus leaves a Mac UU window back to a local Windows app, or
+        // 3) periodically while a Mac UU window stays focused (defeating GameViewer's hook_reinstall).
         if (!_paused && _router.State == RouterState.Idle && !_bridgeForm.IsSessionOpen)
         {
             var activeMac = _uuDiscovery.GetActiveMacWindow();
             IntPtr hwnd = activeMac?.Hwnd ?? IntPtr.Zero;
-            if (hwnd != IntPtr.Zero && hwnd != _lastMacHwnd)
+            long now = Environment.TickCount64;
+            bool focusChanged = hwnd != _lastMacHwnd;
+            bool needPeriodic = hwnd != IntPtr.Zero && (now - _lastHookRefreshTick >= 4000);
+            if ((focusChanged && (hwnd != IntPtr.Zero || _lastMacHwnd != IntPtr.Zero)) || needPeriodic)
             {
                 bool needKbd = _saved.EnableRightAlt || _saved.EnableUuCtrlVToCmdV || _saved.EnableMiddleButton;
                 bool needMouse = _saved.EnableMiddleButton;
                 _hooks.RefreshPriority(needKbd, needMouse);
-                Trace($"mac focus hook refreshed: {activeMac!.Value.Title}");
+                _lastHookRefreshTick = now;
+                if (focusChanged)
+                    Trace(hwnd != IntPtr.Zero
+                        ? $"mac focus hook refreshed: {activeMac!.Value.Title}"
+                        : "local focus hook refreshed");
             }
             _lastMacHwnd = hwnd;
         }
