@@ -417,9 +417,9 @@
                                 <Grid Margin="0,0,0,12">
                                     <TextBlock Text="悬浮预览样式" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                                     <ComboBox x:Name="CmbBridgeStyle" Width="230" HorizontalAlignment="Right" SelectionChanged="DraftControl_Changed">
-                                        <ComboBoxItem Content="浅色半透明卡片（推荐）" Tag="LightGlass"/>
+                                        <ComboBoxItem Content="浅色流光卡片（推荐）" Tag="LightGlass"/>
                                         <ComboBoxItem Content="完全隐身（仅微信浮窗）" Tag="Hidden"/>
-                                        <ComboBoxItem Content="深色半透明卡片" Tag="DarkGlass"/>
+                                        <ComboBoxItem Content="深色流光卡片" Tag="DarkGlass"/>
                                     </ComboBox>
                                 </Grid>
                                 <Grid Margin="0,0,0,12">

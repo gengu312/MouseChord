@@ -115,16 +115,21 @@ public partial class AppMain : System.Windows.Application
     {
         Directory.CreateDirectory(outputDir);
         using var form = new VoiceBridgeForm();
-        form.PreparePreview("MacMini M5Pro", "就像这样，宽敞浅色半透明，稳稳浮在微信绿色麦克风上方，完全不遮挡。", Core.BridgeStyle.LightGlass, 1.75f);
+        form.PreparePreview("整体干净优雅、浅色半透明配流转光效，完全不挡住微信官方绿色浮窗。", Core.BridgeStyle.LightGlass, 1.75f, 35f);
         form.Location = new System.Drawing.Point(-20000, -20000);
         form.Show();
-        form.Refresh();
-        // Keep focus off TextBox during preview capture so WinForms doesn't highlight all text in blue
         form.ActiveControl = null;
         form.Refresh();
         using var bmp = new System.Drawing.Bitmap(form.Width, form.Height);
         form.DrawToBitmap(bmp, new System.Drawing.Rectangle(0, 0, form.Width, form.Height));
-        bmp.Save(Path.Combine(outputDir, "bridge_light.png"), System.Drawing.Imaging.ImageFormat.Png);
+        bmp.Save(Path.Combine(outputDir, "bridge_aurora.png"), System.Drawing.Imaging.ImageFormat.Png);
+
+        form.PreparePreview("", Core.BridgeStyle.LightGlass, 1.75f, 120f);
+        form.ActiveControl = null;
+        form.Refresh();
+        using var bmp2 = new System.Drawing.Bitmap(form.Width, form.Height);
+        form.DrawToBitmap(bmp2, new System.Drawing.Rectangle(0, 0, form.Width, form.Height));
+        bmp2.Save(Path.Combine(outputDir, "bridge_aurora_idle.png"), System.Drawing.Imaging.ImageFormat.Png);
         form.Hide();
     }
 
