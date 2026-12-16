@@ -426,16 +426,19 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
                     break;
 
                 case RouterActionKind.PlayEndCue:
-                    _muteStopSuppressUntilTick = Environment.TickCount64 + 450;
-                    if (_muteSession.NeedsRestore)
+                    _muteStopSuppressUntilTick = Environment.TickCount64 + 1800;
+                    bool wasMuted = _muteSession.NeedsRestore;
+                    if (wasMuted)
                         _muteSession.RestoreAll(NowSec(), _audio);
                     if (Cues.IsEnabled(CueKind.End, _saved))
                     {
                         var style = _saved.SoundStyle;
                         var vol = _saved.CueVolume;
+                        // Give Realtek / Bluetooth audio endpoints enough time (~160ms) to ramp up after WASAPI unmute
+                        int unmuteSettleMs = wasMuted ? 160 : 15;
                         _ = Task.Run(async () =>
                         {
-                            await Task.Delay(55);
+                            await Task.Delay(unmuteSettleMs);
                             _cues.Play(CueKind.End, style, vol);
                         });
                     }
@@ -474,6 +477,9 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
                     break;
 
                 case RouterActionKind.CancelBridge:
+                    _muteStopSuppressUntilTick = Environment.TickCount64 + 1800;
+                    if (_muteSession.NeedsRestore)
+                        _muteSession.RestoreAll(NowSec(), _audio);
                     _bridgeForm.CancelAndRestore();
                     break;
             }
@@ -508,8 +514,14 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
         }
         if (wtActiveNow) _wasWeTypeActive = true;
 
-        // Recording auto-mute (respect short post-stop cooldown so end cue isn't cut off)
-        var effectiveMic = nowMs < _muteStopSuppressUntilTick ? RecordingInputState.Idle : wt.MicState;
+        // Recording auto-mute:
+        // Only treat WeType capture as active while a real voice session is live (green voice pill visible
+        // or router holding/hands-free) and outside the post-stop cooldown, so trailing WASAPI capture
+        // teardown after stopping dictation can never re-mute the speaker.
+        bool activeVoice = wt.VoiceWindowVisible || _router.State is RouterState.Holding or RouterState.HandsFree;
+        var effectiveMic = (nowMs < _muteStopSuppressUntilTick || !activeVoice)
+            ? RecordingInputState.Idle
+            : wt.MicState;
         var prevMuteStatus = _muteSession.Status;
         _muteSession.Update(effectiveMic, !_paused && _saved.MuteWhileRecording, NowSec(), _audio);
         if (_muteSession.Status != prevMuteStatus)
