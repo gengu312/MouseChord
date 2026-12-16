@@ -101,9 +101,10 @@ internal static class Program
             cfg.ThresholdMs = 300;
             cfg.SoundStyle = SoundStyle.Chime;
             cfg.CueVolume = 0.65;
+            cfg.UuBridgeStyle = BridgeStyle.Hidden;
             cfg.Write(tmp);
             var read = Config.Read(tmp);
-            Assert(cfg.Equals(read), "round-trip config must match");
+            Assert(cfg.Equals(read) && read.UuBridgeStyle == BridgeStyle.Hidden, "round-trip config must match");
         }
         finally
         {

@@ -20,6 +20,13 @@ public enum SoundStyle
     Drop
 }
 
+public enum BridgeStyle
+{
+    LightGlass,
+    Hidden,
+    DarkGlass
+}
+
 public readonly record struct KeySpec(ushort Vk, bool Extended, bool IsModifier);
 
 public sealed class Chord : IEquatable<Chord>
@@ -276,6 +283,7 @@ public sealed class Config : IEquatable<Config>
     public bool MuteWhileRecording { get; set; } = true;
 
     public bool EnableUuMacBridge { get; set; } = true;
+    public BridgeStyle UuBridgeStyle { get; set; } = BridgeStyle.LightGlass;
     public bool EnableUuCtrlVToCmdV { get; set; } = true;
     public int UuPasteDelayMs { get; set; } = 140;
     public int UuSettleDelayMs { get; set; } = 140;
@@ -351,6 +359,7 @@ public sealed class Config : IEquatable<Config>
             && Math.Abs(CueVolume - other.CueVolume) < 0.001
             && MuteWhileRecording == other.MuteWhileRecording
             && EnableUuMacBridge == other.EnableUuMacBridge
+            && UuBridgeStyle == other.UuBridgeStyle
             && EnableUuCtrlVToCmdV == other.EnableUuCtrlVToCmdV
             && UuPasteDelayMs == other.UuPasteDelayMs
             && UuSettleDelayMs == other.UuSettleDelayMs

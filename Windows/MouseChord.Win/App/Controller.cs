@@ -405,9 +405,9 @@ public sealed class Controller : INotifyPropertyChanged, IDisposable
                     var target = macWin ?? _uuDiscovery.GetActiveMacWindow();
                     if (target is { } t)
                     {
-                        _bridgeForm.OpenForRemote(t.Hwnd, t.Title);
+                        _bridgeForm.OpenForRemote(t.Hwnd, t.Title, _saved.UuBridgeStyle);
                         openedBridge = true;
-                        Trace($"bridge opened for {t.Title}");
+                        Trace($"bridge opened for {t.Title} style={_saved.UuBridgeStyle}");
                     }
                     break;
 

@@ -25,11 +25,18 @@ public partial class AppMain : System.Windows.Application
     {
         base.OnStartup(e);
 
-        // Optional offscreen render mode for automated visual QA of SettingsWindow
+        // Optional offscreen render mode for automated visual QA of SettingsWindow & VoiceBridgeForm
         int renderIdx = Array.IndexOf(e.Args, "--render-settings");
         if (renderIdx >= 0 && renderIdx + 1 < e.Args.Length)
         {
             RenderSettingsOffscreen(e.Args[renderIdx + 1]);
+            Shutdown(0);
+            return;
+        }
+        int bridgeIdx = Array.IndexOf(e.Args, "--render-bridge");
+        if (bridgeIdx >= 0 && bridgeIdx + 1 < e.Args.Length)
+        {
+            RenderBridgePreview(e.Args[bridgeIdx + 1]);
             Shutdown(0);
             return;
         }
@@ -102,6 +109,23 @@ public partial class AppMain : System.Windows.Application
         }
         win.DisposeBindings();
         win.Hide();
+    }
+
+    private static void RenderBridgePreview(string outputDir)
+    {
+        Directory.CreateDirectory(outputDir);
+        using var form = new VoiceBridgeForm();
+        form.PreparePreview("MacMini M5Pro", "就像这样，宽敞浅色半透明，稳稳浮在微信绿色麦克风上方，完全不遮挡。", Core.BridgeStyle.LightGlass, 1.75f);
+        form.Location = new System.Drawing.Point(-20000, -20000);
+        form.Show();
+        form.Refresh();
+        // Keep focus off TextBox during preview capture so WinForms doesn't highlight all text in blue
+        form.ActiveControl = null;
+        form.Refresh();
+        using var bmp = new System.Drawing.Bitmap(form.Width, form.Height);
+        form.DrawToBitmap(bmp, new System.Drawing.Rectangle(0, 0, form.Width, form.Height));
+        bmp.Save(Path.Combine(outputDir, "bridge_light.png"), System.Drawing.Imaging.ImageFormat.Png);
+        form.Hide();
     }
 
     protected override void OnExit(ExitEventArgs e)

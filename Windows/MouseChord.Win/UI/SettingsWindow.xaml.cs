@@ -106,6 +106,7 @@ public partial class SettingsWindow : Window
             ChkPlayEnd.IsChecked = d.PlayEndSound;
 
             ChkUuBridge.IsChecked = d.EnableUuMacBridge;
+            SelectComboByTag(CmbBridgeStyle, d.UuBridgeStyle.ToString());
             ChkUuCtrlV.IsChecked = d.EnableUuCtrlVToCmdV;
             SldUuPasteDelay.Value = Math.Clamp(d.UuPasteDelayMs, 60, 500);
             TxtUuPasteDelayVal.Text = $"{d.UuPasteDelayMs} ms";
@@ -163,6 +164,8 @@ public partial class SettingsWindow : Window
         d.PlayEndSound = ChkPlayEnd.IsChecked == true;
 
         d.EnableUuMacBridge = ChkUuBridge.IsChecked == true;
+        if (CmbBridgeStyle.SelectedItem is ComboBoxItem bi && Enum.TryParse<BridgeStyle>(bi.Tag?.ToString(), out var bs))
+            d.UuBridgeStyle = bs;
         d.EnableUuCtrlVToCmdV = ChkUuCtrlV.IsChecked == true;
         d.UuPasteDelayMs = (int)Math.Round(SldUuPasteDelay.Value);
         d.UuSettleDelayMs = (int)Math.Round(SldUuSettleDelay.Value);
