@@ -1,6 +1,9 @@
 # MouseChord
 
-轻量的 macOS 菜单栏工具。用鼠标中键控制输入法语音，用侧键后退和前进，也可在微信输入法录音时自动静音系统输出。三项功能独立开关，默认都关闭。MouseChord 不采集音频，也不会自动按回车发送消息。
+轻量的跨平台语音快捷键工具（macOS 原生 Swift + Windows 原生 .NET 10）。用鼠标中键 / 右 Alt 控制官方微信输入法语音，支持录音自动静音与本地合成提示音；macOS 端额外提供侧键导航，Windows 端额外提供 **UU 远程控制 Mac 时的语音文字自动透传与 Ctrl+V → Command+V**。MouseChord 不采集音频，也不会自动按回车发送消息。
+
+- macOS 说明见下文。
+- Windows 版（含 UU 远程 Mac 语音透传）说明与构建步骤见 [Windows/README.md](Windows/README.md)。
 
 ## 构建与启动
 
